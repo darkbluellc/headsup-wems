@@ -79,6 +79,24 @@ Put the server behind HTTPS (a reverse proxy such as Caddy or nginx; set `TRUST_
 and `COOKIE_SECURE=true`). `PUBLIC_URL` must be an address staff phones can reach, because
 it is what the QR code points to.
 
+### Deploy to Coolify
+
+`scripts/deploy.sh` builds the image, pushes it to GHCR as
+`ghcr.io/<owner>/headsup-wems:prod` (plus a tag with the git short SHA, for rolling back)
+and asks Coolify to redeploy the app, which pulls the new image.
+
+```sh
+cp scripts/.deploy.env.example scripts/.deploy.env   # Coolify URL, token and app UUID
+scripts/deploy.sh               # build, push, redeploy
+scripts/deploy.sh --no-deploy   # build and push only
+scripts/deploy.sh --no-build    # redeploy only
+scripts/deploy.sh --no-push     # build on this machine to check the image; nothing leaves it
+```
+
+In Coolify, create the app from the Docker image `ghcr.io/<owner>/headsup-wems:prod`,
+port 8080, with `DATABASE_URL`, `ADMIN_PASSWORD`, `PUBLIC_URL`, `TZ`, `TRUST_PROXY=1` and
+`COOKIE_SECURE=true` set. The app creates and updates its own tables when it starts.
+
 All settings are described in [.env.example](.env.example). Everything, including logos
 and the latest screenshot from each Pi, is stored in the Postgres database, so backing up
 that database backs up the app.
@@ -137,6 +155,7 @@ src/services/        board logic, schedule feeds, screens, logos, sunset times, 
                      weather, settings, audit
 src/routes/          public (screens, editors, drivers) and admin APIs
 public/              screen, edit and admin pages (no build step)
+scripts/             deploy.sh (build, push, redeploy) and the demo seed
 driver/              Raspberry Pi kiosk driver and installer (see driver/README.md)
 test/                node --test suites
 ```

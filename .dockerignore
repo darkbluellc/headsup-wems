@@ -4,3 +4,7 @@ data
 .git
 .claude
 test
+docs
+scripts/.deploy.env
+scripts/.deploy.env.example
+scripts/deploy.sh

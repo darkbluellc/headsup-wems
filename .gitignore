@@ -4,3 +4,5 @@ node_modules
 data/
 .DS_Store
 .claude/
+# Local deploy config (tokens, Coolify UUID)
+scripts/.deploy.env
