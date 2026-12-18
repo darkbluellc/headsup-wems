@@ -23,6 +23,7 @@ const ipList = (t) => ((t && t.ips) || []).filter((i) => i.family === 'ipv4').ma
 export function DriversPage({ meta, socket }) {
     const canManage = meta.me.permissions.includes('drivers.manage');
     const canShoot = meta.me.permissions.includes('drivers.screenshot');
+    const canUpdate = meta.me.permissions.includes('drivers.update');
     const [data, reload] = useLoad(() => api('GET', '/api/admin/drivers'));
     const [cat] = useLoad(() => api('GET', '/api/admin/catalog'));
     const [modal, setModal] = useState(null);
@@ -38,6 +39,11 @@ export function DriversPage({ meta, socket }) {
     if (!data || !cat) return null;
     const send = (d, type, question) => (!question || confirm(question))
         && act(() => api('POST', `/api/admin/drivers/${d.id}/commands`, { type }), 'Sent. It runs at the next check-in (up to 30 seconds).');
+    const release = data.release;
+    const update = (d) => confirm(`Update the driver on "${d.name}" from ${d.version || 'its current version'} to ${release.version}?\n\n`
+        + 'The Pi downloads the new version from this server, checks it, and restarts its browser once (the TV blinks for a few seconds). '
+        + 'If the new version does not check in within 5 minutes, the Pi puts the old one back by itself.')
+        && act(() => api('POST', `/api/admin/drivers/${d.id}/commands`, { type: 'update' }), 'Update sent. It starts at the next check-in (up to 30 seconds).').then(reload);
     const remove = (d) => confirm(`Remove "${d.name}"? If the Pi is still running it will register again at its next check-in.`)
         && act(() => api('DELETE', `/api/admin/drivers/${d.id}`)).then(reload);
 
@@ -48,6 +54,11 @@ export function DriversPage({ meta, socket }) {
             <div class="driver-grid">${data.drivers.map((d) => {
                 const t = d.telemetry || {};
                 const warn = warnings(d);
+                const up = d.lastUpdate;
+                const updating = up && !up.finishedAt && Date.now() / 1000 - up.requestedAt < 900;
+                const cannot = !d.online ? 'This Pi is offline.'
+                    : !d.canUpdate ? `This Pi cannot update itself: ${d.updateBlocked || 'its driver is too old. Run the install command on it once'}.`
+                    : null;
                 return html`
                     <div class="card driver" key=${d.id}>
                         <div class="row">
@@ -56,6 +67,10 @@ export function DriversPage({ meta, socket }) {
                         </div>
                         <div class="meta">${d.locationName || 'No location'} · screen: ${d.screenName || 'none'} · seen ${ago(d.lastSeenAt)}</div>
                         ${warn.map((w) => html`<div key=${w}><span class="pill warn">${w}</span></div>`)}
+                        ${updating ? html`<div><span class="pill warn">Updating the driver…</span></div>`
+                            : up && up.ok === false && d.updateAvailable ? html`<div class="update-note bad">Last update failed: ${up.message || 'no reason given'}</div>`
+                            : up && !up.finishedAt && d.updateAvailable ? html`<div class="update-note bad">The last update was never answered.</div>`
+                            : null}
                         <dl class="stats">
                             <div><dt>IP address</dt><dd>${ipList(t) || d.remoteIp || '—'}</dd></div>
                             <div><dt>Seen from</dt><dd>${d.remoteIp || '—'}</dd></div>
@@ -65,16 +80,22 @@ export function DriversPage({ meta, socket }) {
                             <div><dt>Uptime</dt><dd>${duration(t.uptimeSec)}</dd></div>
                             <div><dt>Browser</dt><dd class=${t.kiosk && t.kiosk.running === false ? 'bad' : ''}>${t.kiosk ? (t.kiosk.running ? 'Running' : 'Not running') : '—'}</dd></div>
                             <div><dt>Latency</dt><dd>${t.network && t.network.serverLatencyMs != null ? `${Math.round(t.network.serverLatencyMs)} ms` : '—'}</dd></div>
+                            <div><dt>Driver version</dt><dd>${d.version || '—'} ${release && d.version && (d.updateAvailable
+                                ? html`<span class="pill warn">${release.version === d.version ? 'Differs from this server' : `${release.version} available`}</span>`
+                                : html`<span class="pill ok">Up to date</span>`)}</dd></div>
                         </dl>
                         <div class="row">
                             <button class="small" onClick=${() => setModal({ type: 'details', driver: d })}>Details</button>
                             ${canShoot && html`<button class="small" onClick=${() => setModal({ type: 'screenshot', driver: d })}>Screenshot</button>`}
+                            ${canUpdate && release && d.updateAvailable && html`
+                                <button class="small" disabled=${Boolean(cannot) || updating} title=${cannot || ''} onClick=${() => update(d)}>Update driver</button>`}
                             ${canManage && html`
                                 <button class="small" onClick=${() => setModal({ type: 'edit', driver: d })}>Edit</button>
                                 <button class="small" disabled=${!d.online} onClick=${() => send(d, 'reload')}>Restart browser</button>
                                 <button class="small" disabled=${!d.online} onClick=${() => send(d, 'reboot', `Reboot ${d.name}? Its display will be blank for about a minute.`)}>Reboot</button>
                                 <button class="small danger" onClick=${() => remove(d)}>Remove</button>`}
                         </div>
+                        ${canUpdate && release && d.updateAvailable && cannot && d.online && html`<p class="hint" style="margin-top:0.5rem">${cannot}</p>`}
                     </div>`;
             })}</div>` : html`<div class="empty-state">No drivers have checked in yet.</div>`}
         ${modal && modal.type === 'edit' && html`<${DriverModal} driver=${modal.driver} cat=${cat} close=${() => setModal(null)} done=${() => { setModal(null); reload(); }} />`}
@@ -159,7 +180,7 @@ function DetailsModal({ id, close }) {
         ['Location', d.locationName || '—'],
         ['Screen', d.screenName || '—'],
         ['Notes', d.notes || '—'],
-        ['Driver version', d.version || '—'],
+        ['Driver version', `${d.version || '—'}${t.kiosk && t.kiosk.version && t.kiosk.version !== d.version ? ` (the on-screen part is still ${t.kiosk.version} until its browser restarts)` : ''}`],
         ['Hostname', t.hostname || '—'],
         ['Model', t.model || '—'],
         ['Serial', t.serial || '—'],

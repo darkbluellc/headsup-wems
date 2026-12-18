@@ -132,7 +132,8 @@ function UnitCard({ unit, open }) {
                 <h3>${unit.name} ${unit.vehicle && html`<span class="vehicle">${unit.vehicle.number}</span>`}</h3>
                 <span class="grow"></span>
                 ${unit.status === 'down' && html`<span class="pill bad">Down</span>`}
-                <button class="small" onClick=${() => open({ type: 'unit', unit })}>Unit</button>
+                <button class="small" aria-label=${`Unit options for ${unit.name}: vehicle, status and note`}
+                    onClick=${() => open({ type: 'unit', unit })}>Unit options</button>
             </header>
             <div class="body">
                 ${unit.status === 'down' && html`<div class="down-banner">DOWN — crew hidden on the board</div>`}
@@ -267,7 +268,7 @@ function UnitSheet({ unit, vehicles, canReset, actions, close }) {
         }
     };
     return html`
-        <${Sheet} title=${unit.name} close=${close}>
+        <${Sheet} title=${`${unit.name}: vehicle, status and note`} close=${close}>
             <form onSubmit=${save}>
                 <div class="field">
                     <label>Status</label>

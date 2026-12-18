@@ -1,7 +1,10 @@
 'use strict';
 
+const crypto = require('crypto');
+const fs = require('fs');
+
 const ID_RE = /^[A-Za-z0-9-]{8,64}$/;
-const COMMANDS = ['reload', 'reboot', 'restart_agent', 'screenshot'];
+const COMMANDS = ['reload', 'reboot', 'restart_agent', 'screenshot', 'update'];
 const MAX_TELEMETRY = 64 * 1024;
 const MAX_SCREENSHOT = 5 * 1024 * 1024;
 const IMAGE = {
@@ -10,13 +13,39 @@ const IMAGE = {
 };
 const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
 
-module.exports = function driverService(db) {
+module.exports = function driverService(db, { driverFile } = {}) {
+    // The driver program this server hands out (driver/headsup_driver.py): its version and
+    // checksum. A Pi told to update downloads that file and checks it against this checksum.
+    let cached = null;
+    function release() {
+        if (!driverFile) return null;
+        try {
+            const stat = fs.statSync(driverFile);
+            if (!cached || cached.mtimeMs !== stat.mtimeMs || cached.size !== stat.size) {
+                const data = fs.readFileSync(driverFile);
+                const version = /^VERSION = "([^"\n]{1,40})"/m.exec(data.toString('utf8'));
+                cached = {
+                    mtimeMs: stat.mtimeMs,
+                    size: stat.size,
+                    version: version ? version[1] : null,
+                    sha256: crypto.createHash('sha256').update(data).digest('hex'),
+                };
+            }
+            return { version: cached.version, sha256: cached.sha256, size: cached.size };
+        } catch {
+            return null;
+        }
+    }
+
     const ONE = `SELECT d.*, l.name AS location_name, s.name AS screen_name,
-                        p.taken_at AS screenshot_at, p.size AS screenshot_size
+                        p.taken_at AS screenshot_at, p.size AS screenshot_size,
+                        u.created_at AS update_at, u.completed_at AS update_done_at, u.ok AS update_ok, u.message AS update_message
                  FROM drivers d
                  LEFT JOIN locations l ON l.id = d.location_id
                  LEFT JOIN screens s ON s.id = d.screen_id
-                 LEFT JOIN driver_screenshots p ON p.driver_id = d.id`;
+                 LEFT JOIN driver_screenshots p ON p.driver_id = d.id
+                 LEFT JOIN LATERAL (SELECT created_at, completed_at, ok, message FROM driver_commands c
+                                    WHERE c.driver_id = d.id AND c.type = 'update' ORDER BY c.id DESC LIMIT 1) u ON TRUE`;
 
     const event = (id, type, details) => db.run('INSERT INTO driver_events (driver_id, type, details) VALUES (?, ?, ?)',
         id, type, details ? JSON.stringify(details) : null);
@@ -24,6 +53,9 @@ module.exports = function driverService(db) {
     function present(d) {
         if (!d) return null;
         const telemetry = d.telemetry && typeof d.telemetry === 'object' ? d.telemetry : null;
+        const caps = (telemetry && telemetry.capabilities) || {};
+        const current = release();
+        const sha256 = telemetry && typeof telemetry.driverSha256 === 'string' ? telemetry.driverSha256 : null;
         return {
             id: d.id,
             name: d.name,
@@ -39,7 +71,19 @@ module.exports = function driverService(db) {
             firstSeenAt: d.first_seen_at,
             lastSeenAt: d.last_seen_at,
             telemetry,
-            canScreenshot: Boolean(telemetry && telemetry.capabilities && telemetry.capabilities.screenshot),
+            canScreenshot: Boolean(caps.screenshot),
+            // Whether this Pi can replace its own driver, why not if it says so, and whether
+            // it is running something other than what this server has.
+            canUpdate: Boolean(caps.update),
+            updateBlocked: typeof caps.updateBlocked === 'string' ? caps.updateBlocked.slice(0, 200) : null,
+            updateAvailable: Boolean(current && (sha256 ? sha256 !== current.sha256 : d.version && d.version !== current.version)),
+            // The most recent update asked of this driver, until it has an answer.
+            lastUpdate: d.update_at ? {
+                requestedAt: d.update_at,
+                finishedAt: d.update_done_at,
+                ok: d.update_done_at ? Boolean(d.update_ok) : null,
+                message: d.update_message || null,
+            } : null,
             screenshot: d.screenshot_at ? { takenAt: d.screenshot_at, size: d.screenshot_size } : null,
         };
     }
@@ -83,6 +127,11 @@ module.exports = function driverService(db) {
         const commands = (await db.run(`UPDATE driver_commands SET delivered_at = unixepoch()
                                         WHERE driver_id = ? AND delivered_at IS NULL RETURNING id, type`, id)).rows
             .sort((a, b) => a.id - b.id);
+        // An update says which file to expect, so the Pi can refuse anything else.
+        const current = release();
+        for (const c of commands) {
+            if (c.type === 'update' && current) Object.assign(c, { version: current.version, sha256: current.sha256, size: current.size });
+        }
         return { driver: await getOne(id), commands, events };
     });
 
@@ -108,6 +157,12 @@ module.exports = function driverService(db) {
     async function queueCommand(id, type, by) {
         if (!COMMANDS.includes(type)) throw bad('Unknown command');
         if (!await db.get('SELECT 1 FROM drivers WHERE id = ?', id)) return null;
+        if (type === 'update') {
+            if (!release()) throw bad('This server has no driver program to hand out', 409);
+            const waiting = await db.get(`SELECT 1 FROM driver_commands WHERE driver_id = ? AND type = 'update'
+                                          AND completed_at IS NULL AND created_at > unixepoch() - 900`, id);
+            if (waiting) throw bad('An update is already under way on this driver', 409);
+        }
         const r = await db.run('INSERT INTO driver_commands (driver_id, type, created_by) VALUES (?, ?, ?) RETURNING id', id, type, by);
         await event(id, 'command', { type, by });
         return r.rows[0].id;
@@ -143,6 +198,7 @@ module.exports = function driverService(db) {
         remove: async (id) => (await db.run('DELETE FROM drivers WHERE id = ?', id)).changes > 0,
         events: (id, limit = 50) => db.all('SELECT at, type, details FROM driver_events WHERE driver_id = ? ORDER BY id DESC LIMIT ?', id, limit),
         commands: (id, limit = 20) => db.all('SELECT * FROM driver_commands WHERE driver_id = ? ORDER BY id DESC LIMIT ?', id, limit),
+        release,
         COMMANDS,
         MAX_SCREENSHOT,
     };

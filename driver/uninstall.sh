@@ -49,6 +49,7 @@ echo "Removing HeadsUp display driver${U:+ (user $U)}:"
 
 if command -v systemctl >/dev/null; then
   systemctl disable --now "$UNIT" >/dev/null 2>&1 || true
+  systemctl stop headsup-driver-update-check.timer >/dev/null 2>&1 || true
   rm -f "$UNIT_PATH"
   systemctl daemon-reload || true
   systemctl reset-failed "$UNIT" >/dev/null 2>&1 || true

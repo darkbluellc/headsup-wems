@@ -42,8 +42,9 @@ drive the TVs and report their health back.
 - **Raspberry Pi driver** (`driver/`): opens a screen full screen at boot, turns off sleep
   and screen blanking, restarts the browser if it dies, and reports IP addresses, Wi-Fi
   signal, temperature, power problems, display and browser state to the Drivers page.
-  Admins can restart the browser or reboot a Pi from there, and take a screenshot to see
-  what a TV is really showing.
+  Admins can restart the browser or reboot a Pi from there, take a screenshot to see what
+  a TV is really showing, and update a Pi's driver to the version on the server (the Pi
+  checks the download and goes back to the old version by itself if the new one fails).
 
 ## Run it
 
@@ -108,10 +109,13 @@ page shows the error.
 | A screen | Its secret URL | Read the board for its units |
 | QR editor | Scans the code on a screen (valid 5 min, session 1 h) and gives a name | Edit the board for that screen's units, today and the next 7 days (configurable) |
 | Signed-in user | `ADMIN_PASSWORD` today; Keycloak later | Whatever their roles allow |
-| Pi driver | The screen URL it was installed with | Send health reports and screenshots, receive restart/reboot/screenshot commands |
+| Pi driver | The screen URL it was installed with | Send health reports and screenshots, receive restart/reboot/screenshot/update commands |
 
 Permissions are grouped into roles (Access page). Every admin route checks a permission,
 never "is admin", so new roles need no code changes.
+
+Updating a Pi's driver has its own permission (`drivers.update`), because it decides what
+program the Pis run. Only the Administrator role has it until you add it to another role.
 
 ### Keycloak (planned)
 

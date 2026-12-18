@@ -444,7 +444,7 @@ module.exports = function adminRoutes(ctx) {
 
     // ---------- drivers ----------
     r.get('/drivers', perm('drivers.view', 'drivers.manage'), async (req, res) => {
-        res.json({ drivers: await drivers.list(), offlineAfterSeconds: config.drivers.offlineAfterSeconds });
+        res.json({ drivers: await drivers.list(), release: drivers.release(), offlineAfterSeconds: config.drivers.offlineAfterSeconds });
     });
     r.get('/drivers/:id', perm('drivers.view', 'drivers.manage'), async (req, res) => {
         const d = await drivers.get(req.params.id);
@@ -458,10 +458,10 @@ module.exports = function adminRoutes(ctx) {
         realtime.driversChanged(d.id);
         res.json(d);
     });
-    // Taking a screenshot has its own permission; the other commands need drivers.manage.
-    r.post('/drivers/:id/commands', perm('drivers.manage', 'drivers.screenshot'), async (req, res) => {
+    // Screenshots and updates each have their own permission; the other commands need drivers.manage.
+    r.post('/drivers/:id/commands', perm('drivers.manage', 'drivers.screenshot', 'drivers.update'), async (req, res) => {
         const type = String(req.body.type || '');
-        const needed = type === 'screenshot' ? 'drivers.screenshot' : 'drivers.manage';
+        const needed = { screenshot: 'drivers.screenshot', update: 'drivers.update' }[type] || 'drivers.manage';
         if (!req.principal.permissions.has(needed)) throw bad('Not allowed', 403);
         const id = await drivers.queueCommand(req.params.id, type, req.principal.name);
         if (!id) throw bad('Driver not found', 404);

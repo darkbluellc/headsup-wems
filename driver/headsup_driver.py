@@ -7,7 +7,7 @@ Subcommands
   agent                 Long-running health agent (systemd service, runs as the
                         desktop user). Sends heartbeats + telemetry to the server
                         and executes the commands the server returns
-                        (reload, reboot, restart_agent, screenshot).
+                        (reload, reboot, restart_agent, screenshot, update).
   kiosk                 Launched from the desktop session's autostart. Keeps the
                         screen awake and supervises Chromium in kiosk mode.
   telemetry             Print the telemetry JSON once (debugging).
@@ -20,6 +20,7 @@ Python 3.9+ standard library only.
 
 import argparse
 import datetime
+import hashlib
 import json
 import logging
 import logging.handlers
@@ -46,7 +47,7 @@ try:
 except ImportError:  # pragma: no cover
     fcntl = None
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 DEFAULT_CONFIG_PATH = "/etc/headsup-driver.conf"
 SYSTEM_STATE_DIR = "/var/lib/headsup-driver"
@@ -59,6 +60,11 @@ SHOT_FILE_PREFIX = "headsup-screenshot-"
 SCREENSHOT_MAX_BYTES = 5 * 1024 * 1024
 SCREENSHOT_TIMEOUT = 60
 UPLOAD_TIMEOUT = 60
+UPDATE_HELPER_NAME = "headsup-update"   # root-owned helper next to this file (see install.sh)
+UPDATE_STATE_NAME = "update.json"
+UPDATE_MAX_BYTES = 2 * 1024 * 1024
+UPDATE_DOWNLOAD_TIMEOUT = 60
+UPDATE_CONFIRM_SECONDS = 300            # the helper restores the old version after this long
 AGENT_STATUS_NAME = "status.json"
 PENDING_RESULTS_NAME = "pending-results.json"
 EXECUTED_COMMANDS_NAME = "executed-commands.json"
@@ -273,7 +279,7 @@ def clamp_interval(value, default):
 # --------------------------------------------------------------------------
 
 CONFIG_KEYS = ("SCREEN_URL", "DRIVER_NAME", "DRIVER_LOCATION", "HEARTBEAT_INTERVAL",
-               "BROWSER", "BROWSER_FLAGS", "RELOAD_AFTER_OUTAGE")
+               "BROWSER", "BROWSER_FLAGS", "RELOAD_AFTER_OUTAGE", "ALLOW_UPDATE")
 
 
 def parse_conf_file(path):
@@ -343,6 +349,8 @@ class Config(object):
                                                                   DEFAULT_RELOAD_AFTER_OUTAGE)))
         except ValueError:
             self.reload_after_outage = DEFAULT_RELOAD_AFTER_OUTAGE
+        self.allow_update = (self.values.get("ALLOW_UPDATE") or "yes").strip().lower() \
+            not in ("no", "false", "0", "off")
 
         self.base = None
         self.token = None
@@ -791,7 +799,7 @@ def t_kiosk():
     running = bool(supervisor_alive and pid_alive(pid))
     return {"running": running, "pid": pid if running else None, "browser": st.get("browser"),
             "sessionType": st.get("sessionType"), "startedAt": st.get("startedAt"),
-            "restarts": st.get("restarts")}
+            "restarts": st.get("restarts"), "version": st.get("version")}
 
 
 def t_time():
@@ -1060,17 +1068,155 @@ def collect_telemetry(latency_ms=None):
 
 
 # --------------------------------------------------------------------------
+# Self-update
+#
+# On an "update" command the agent downloads this program again from the server
+# it already reports to, checks it against the SHA-256 the command carried, makes
+# sure it runs on this Pi, and hands it to the root-owned helper (headsup-update),
+# which swaps the file and starts a timer. The agent then restarts into the new
+# version; once that version has reached the server it confirms the update. If it
+# never does, the helper puts the previous version back.
+# --------------------------------------------------------------------------
+
+def driver_path():
+    return os.path.realpath(__file__)
+
+
+def update_helper():
+    return os.path.join(os.path.dirname(driver_path()), UPDATE_HELPER_NAME)
+
+
+def file_sha256(path):
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
+_SELF_SHA = []
+
+
+def self_sha256():
+    """Checksum of the program this process was started from (read once)."""
+    if not _SELF_SHA:
+        _SELF_SHA.append(file_sha256(driver_path()))
+    return _SELF_SHA[0]
+
+
+def _is_loopback(host):
+    return host in ("localhost", "127.0.0.1", "::1") or (host or "").endswith(".localhost")
+
+
+_SUDO_UPDATE = {"at": None, "ok": False}
+
+
+def sudo_allows_update(max_age=600):
+    """True if this user may run the update helper with passwordless sudo (cached)."""
+    now = time.monotonic()
+    if _SUDO_UPDATE["at"] is None or now - _SUDO_UPDATE["at"] > max_age:
+        ok = False
+        if shutil.which("sudo"):
+            try:
+                p = subprocess.run(["sudo", "-n", "-l", update_helper(), "apply"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   stdin=subprocess.DEVNULL, timeout=10, check=False)
+                ok = p.returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                ok = False
+        _SUDO_UPDATE.update(at=now, ok=ok)
+    return _SUDO_UPDATE["ok"]
+
+
+def update_blocker(cfg):
+    """Why this Pi cannot update its own driver, or None if it can."""
+    if not cfg.allow_update:
+        return "remote updates are turned off on this Pi (ALLOW_UPDATE=no)"
+    parts = urllib.parse.urlsplit(cfg.base or "")
+    if parts.scheme != "https" and not _is_loopback(parts.hostname):
+        return "the server address is not HTTPS, so a download could not be trusted"
+    helper = update_helper()
+    if not (os.path.isfile(helper) and os.access(helper, os.X_OK)):
+        return "the update helper is not installed (run the install command again)"
+    if not sudo_allows_update():
+        return "the update helper is not allowed to run (run the install command again)"
+    return None
+
+
+def download_update(cfg, expect_sha):
+    """Fetch the server's copy of this program. Returns (bytes or None, error or None)."""
+    url = cfg.base + "/driver/headsup_driver.py"
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Cache-Control": "no-cache"})
+    try:
+        with urllib.request.urlopen(req, timeout=UPDATE_DOWNLOAD_TIMEOUT) as resp:
+            data = resp.read(UPDATE_MAX_BYTES + 1)
+    except urllib.error.HTTPError as e:
+        return None, "download failed: HTTP %d" % e.code
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return None, "download failed: %s" % getattr(e, "reason", e)
+    if len(data) > UPDATE_MAX_BYTES:
+        return None, "download is larger than %d KB; refusing it" % (UPDATE_MAX_BYTES // 1024)
+    got = hashlib.sha256(data).hexdigest()
+    if got != expect_sha:
+        return None, ("the downloaded file does not match the checksum the server gave "
+                      "(got %s..., expected %s...); nothing was changed" % (got[:12], expect_sha[:12]))
+    return data, None
+
+
+def try_new_version(path):
+    """Run the downloaded program's "version" command. Returns (version or None, error)."""
+    try:
+        p = subprocess.run([sys.executable, path, "version"], stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, "could not run the new version: %s" % e
+    out = p.stdout.decode("utf-8", "replace").strip()
+    if p.returncode != 0 or not out or len(out) > 40 or "\n" in out:
+        err = p.stderr.decode("utf-8", "replace").strip().splitlines()
+        return None, "the new version does not run on this Pi%s" % ((": " + err[-1][:200]) if err else "")
+    return out, None
+
+
+def run_update_helper(action, stdin=None, timeout=90):
+    """Run the root helper through sudo. Returns (ok, last line of its output)."""
+    try:
+        p = subprocess.run(["sudo", "-n", update_helper(), action],
+                           stdin=stdin if stdin is not None else subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout, check=False)
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, str(e)
+    lines = p.stdout.decode("utf-8", "replace").strip().splitlines()
+    return p.returncode == 0, (lines[-1][:300] if lines else "")
+
+
+# --------------------------------------------------------------------------
 # Heartbeat transport
 # --------------------------------------------------------------------------
 
 def build_heartbeat(cfg, driver_id, results, latency_ms):
+    telemetry = collect_telemetry(latency_ms)
+    caps = telemetry.get("capabilities")
+    if not isinstance(caps, dict):
+        caps = telemetry["capabilities"] = {}
+    try:
+        blocked = update_blocker(cfg)
+        caps["update"] = blocked is None
+        if blocked:
+            caps["updateBlocked"] = blocked
+        telemetry["driverSha256"] = self_sha256()
+    except Exception as e:  # never let this break the heartbeat
+        log.debug("update capability check failed: %s", e)
+        caps["update"] = False
     return {
         "driverId": driver_id,
         "version": VERSION,
         "suggestedName": cfg.name or socket.gethostname(),
         "suggestedLocation": cfg.location,
         "commandResults": results,
-        "telemetry": collect_telemetry(latency_ms),
+        "telemetry": telemetry,
     }
 
 
@@ -1110,15 +1256,19 @@ def post_heartbeat(cfg, body):
 # Kiosk <-> agent reload protocol
 # --------------------------------------------------------------------------
 
-def request_kiosk_reload(reason, timeout=45.0):
-    """Ask the kiosk supervisor to restart the browser. Returns (ok, message)."""
+def request_kiosk_reload(reason, timeout=45.0, restart_supervisor=False):
+    """Ask the kiosk supervisor to restart the browser. Returns (ok, message).
+
+    With restart_supervisor the supervisor also starts itself again from the program
+    on disk (used after an update, so the on-screen half runs the new version too)."""
     st, path = find_kiosk_state()
     if not st or not pid_alive(st.get("supervisorPid")):
         return False, "kiosk is not running (no live kiosk supervisor found)"
     req_id = uuid.uuid4().hex
     req_path = os.path.join(os.path.dirname(path), KIOSK_RELOAD_NAME)
     try:
-        atomic_write_json(req_path, {"id": req_id, "reason": reason, "requestedAt": iso()}, 0o600)
+        atomic_write_json(req_path, {"id": req_id, "reason": reason, "requestedAt": iso(),
+                                     "restartSupervisor": bool(restart_supervisor)}, 0o600)
     except OSError as e:
         return False, "could not write reload request: %s" % e
     try:
@@ -1149,6 +1299,9 @@ class Agent(object):
         self.pending_path = os.path.join(self.state_dir, PENDING_RESULTS_NAME)
         self.executed_path = os.path.join(self.state_dir, EXECUTED_COMMANDS_NAME)
         self.status_path = os.path.join(self.state_dir, AGENT_STATUS_NAME)
+        self.update_path = os.path.join(self.state_dir, UPDATE_STATE_NAME)
+        self.update_to_confirm = None
+        self.report_soon = False
         pending = read_json(self.pending_path, [])
         self.pending = pending if isinstance(pending, list) else []
         executed = read_json(self.executed_path, [])
@@ -1217,6 +1370,7 @@ class Agent(object):
                  VERSION, os.getpid(), self.state_dir)
         if self.pending:
             log.info("%d command result(s) pending from a previous run", len(self.pending))
+        self._resume_update()
         while not self.stop_event.is_set():
             try:
                 delay = self.tick()
@@ -1297,6 +1451,7 @@ class Agent(object):
         else:
             log.debug("Heartbeat OK (latency %.0f ms)", rtt)
 
+        self._confirm_update()
         self._maybe_auto_reload(cfg, outage)
 
         commands = data.get("commands") or []
@@ -1304,6 +1459,9 @@ class Agent(object):
             commands = []
         self._handle_commands(commands)
         self._write_status("ok")
+        if self.report_soon:  # an update was just confirmed: tell the server now, not in 30 s
+            self.report_soon = False
+            return min(interval, 2)
         return interval
 
     def _maybe_auto_reload(self, cfg, outage):
@@ -1325,9 +1483,103 @@ class Agent(object):
         except Exception as e:
             log.warning("Auto-reload check failed: %s", e)
 
+    # -- self-update ---------------------------------------------------
+    def _resume_update(self):
+        """At start: are we the new version of an update, or the old one put back?"""
+        st = read_json(self.update_path)
+        if not isinstance(st, dict) or st.get("commandId") is None:
+            return
+        if st.get("sha256") and st.get("sha256") == self_sha256():
+            log.info("Started as the updated driver (%s -> %s); confirming once the server "
+                     "has been reached", st.get("from"), VERSION)
+            self.update_to_confirm = st
+            return
+        _unlink(self.update_path)
+        self._add_result(st["commandId"], False,
+                         "update to %s did not take: the new version did not reach the server "
+                         "within %d minutes, so the previous version (%s) was put back"
+                         % (st.get("to") or "the new version", UPDATE_CONFIRM_SECONDS // 60, VERSION))
+
+    def _confirm_update(self):
+        """After a successful heartbeat on the new version: keep it."""
+        st = self.update_to_confirm
+        if not st:
+            return
+        ok, msg = run_update_helper("confirm")
+        if not ok:
+            log.error("Could not confirm the update (%s); the helper will restore the previous "
+                      "version", msg)
+            return
+        self.update_to_confirm = None
+        _unlink(self.update_path)
+        self._add_result(st["commandId"], True, "updated from %s to %s" % (st.get("from"), VERSION))
+        self.report_soon = True
+
+        def restart_kiosk():
+            ok, msg = request_kiosk_reload("driver updated to %s" % VERSION, restart_supervisor=True)
+            log.info("Kiosk restart after update: %s", msg)
+        threading.Thread(target=restart_kiosk, name="kiosk-restart", daemon=True).start()
+
+    def _update(self, cid, cmd):
+        """Download, check and install a new driver. Returns True if the agent must restart."""
+        cfg = Config(self.config_path)
+        if cfg.error:
+            self._add_result(cid, False, "configuration problem: %s" % cfg.error)
+            return False
+        _SUDO_UPDATE["at"] = None  # check sudo afresh rather than trusting the cached answer
+        blocked = update_blocker(cfg)
+        if blocked:
+            self._add_result(cid, False, "cannot update: %s" % blocked)
+            return False
+        sha = str(cmd.get("sha256") or "").lower()
+        if not re.match(r"^[0-9a-f]{64}$", sha):
+            self._add_result(cid, False, "the server did not say which version to install")
+            return False
+        if file_sha256(driver_path()) == sha:
+            self._add_result(cid, True, "already up to date (%s)" % VERSION)
+            return False
+        data, err = download_update(cfg, sha)
+        if err:
+            self._add_result(cid, False, err)
+            return False
+        staged = os.path.join(self.state_dir, "headsup_driver.new.py")
+        try:
+            fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+            try:
+                compile(data, "headsup_driver.py", "exec")
+            except (SyntaxError, ValueError) as e:
+                self._add_result(cid, False, "the new version failed a syntax check: %s" % e)
+                return False
+            version, err = try_new_version(staged)
+            if err:
+                self._add_result(cid, False, err)
+                return False
+            # Written before the swap, so whichever version starts next knows what happened.
+            atomic_write_json(self.update_path, {
+                "commandId": cid, "from": VERSION, "to": version, "sha256": sha, "startedAt": iso(),
+            }, 0o600)
+            with open(staged, "rb") as fh:
+                ok, msg = run_update_helper("apply", stdin=fh)
+            if not ok or file_sha256(driver_path()) != sha:
+                _unlink(self.update_path)
+                self._add_result(cid, False, "could not install the new version: %s"
+                                 % (msg or "the helper reported an error"))
+                return False
+        except OSError as e:
+            _unlink(self.update_path)
+            self._add_result(cid, False, "could not stage the new version: %s" % e)
+            return False
+        finally:
+            _unlink(staged)
+        log.warning("Driver updated on disk (%s -> %s); restarting the agent", VERSION, version)
+        return True
+
     def _handle_commands(self, commands):
         reboot_cmd = None
         restart_cmd = None
+        updated = False
         for cmd in commands:
             if not isinstance(cmd, dict):
                 continue
@@ -1358,13 +1610,27 @@ class Agent(object):
                         self._add_result(cid, ok, msg)
                 elif ctype == "restart_agent":
                     restart_cmd = cid
+                elif ctype == "update":
+                    if updated:
+                        self._add_result(cid, True, "superseded by another update")
+                    else:
+                        updated = self._update(cid, cmd)
                 else:
                     self._add_result(cid, False, "unsupported command type: %s" % ctype)
             except Exception as e:
                 log.exception("Command %s failed", cid)
                 self._add_result(cid, False, "error: %s" % e)
 
-        if reboot_cmd is not None:
+        if updated:
+            # The new version reports the update itself once it has reached the server.
+            if reboot_cmd is not None:
+                self._add_result(reboot_cmd, False, "not run: the driver was being updated; send it again")
+            if restart_cmd is not None:
+                self._add_result(restart_cmd, True, "agent restarting (update)")
+            self._flush_results()
+            self.exit_code = 3  # non-zero: systemd Restart=always brings us back
+            self.stop_event.set()
+        elif reboot_cmd is not None:
             if restart_cmd is not None:
                 self._add_result(restart_cmd, True, "superseded by reboot")
             self._reboot(reboot_cmd)
@@ -1516,7 +1782,9 @@ class Kiosk(object):
         self.launched_offline = False
         self.last_reload_id = None
         self.last_reload_at = None
-        self.pending_reload_id = None
+        # Set when this supervisor replaced an older one after an update (see reexec()).
+        self.pending_reload_id = os.environ.pop("HEADSUP_KIOSK_RELOAD_ID", None) or None
+        self.restart_self = False
         self.unclutter = None
         self.profile_dir = os.path.join(user_data_dir(), "chromium")
         self.chromium_log = os.path.join(user_state_dir(), "chromium.log")
@@ -1624,6 +1892,7 @@ class Kiosk(object):
                 pass
             if isinstance(req, dict):
                 self.pending_reload_id = req.get("id")
+                self.restart_self = self.restart_self or bool(req.get("restartSupervisor"))
                 log.info("Reload requested (%s)", req.get("reason") or "no reason given")
             requested = True
         elif requested:
@@ -1751,7 +2020,7 @@ class Kiosk(object):
                 return "stop"
             if self.proc.poll() is not None:
                 return "exited"
-            if self.take_reload_request():
+            if self.take_reload_request() or self.restart_self:
                 return "reload"
             now = time.monotonic()
             if now - last_cfg_check >= 5:
@@ -1844,6 +2113,8 @@ class Kiosk(object):
                     self.kill_browser()
                     self.restarts += 1
                     self.fast_failures = 0
+                    if self.restart_self:
+                        break
                     continue
 
                 # Browser exited on its own.
@@ -1871,7 +2142,33 @@ class Kiosk(object):
                 pass
             self.sweep_screenshots()
             log.info("Kiosk stopped")
+        if self.restart_self and not self.stop_event.is_set():
+            return self.reexec()
         return 0
+
+    def reexec(self):
+        """Replace this supervisor with the program now on disk (after an update)."""
+        log.info("Starting the kiosk supervisor again from %s", driver_path())
+        env = dict(os.environ)
+        if self.pending_reload_id:
+            env["HEADSUP_KIOSK_RELOAD_ID"] = str(self.pending_reload_id)
+        if self.lock_fh is not None:
+            try:
+                self.lock_fh.close()
+            except OSError:
+                pass
+            self.lock_fh = None
+        for h in logging.getLogger().handlers:
+            try:
+                h.flush()
+            except Exception:
+                pass
+        try:
+            os.execve(sys.executable, [sys.executable, driver_path()] + sys.argv[1:], env)
+        except OSError as e:
+            log.error("Could not restart the supervisor (%s); carrying on with this one", e)
+        self.restart_self = False
+        return self.run()
 
 
 # --------------------------------------------------------------------------

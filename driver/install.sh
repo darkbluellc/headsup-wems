@@ -23,6 +23,7 @@ UNIT_PATH=/etc/systemd/system/$UNIT
 SUDOERS=/etc/sudoers.d/headsup-driver
 NM_CONF=/etc/NetworkManager/conf.d/headsup-wifi-powersave.conf
 DRIVER=$INSTALL_DIR/headsup_driver.py
+UPDATER=$INSTALL_DIR/headsup-update
 KIOSK_MARK="headsup_driver.py kiosk"
 
 if [ -t 1 ]; then C_B=$'\033[1m'; C_G=$'\033[32m'; C_Y=$'\033[33m'; C_R=$'\033[31m'; C_N=$'\033[0m'
@@ -44,11 +45,13 @@ Usage: install.sh --url 'https://SERVER/s/TOKEN' [options]
   --browser CMD     Browser binary (default: auto-detect chromium-browser/chromium)
   --user USER       Desktop user to run as (default: $SUDO_USER, else uid 1000)
   --skip-packages   Do not apt-get install chromium/unclutter/grim/scrot
+  --no-remote-update  Do not let admins update this driver from the server
+  --remote-update   Allow that again (the default)
   -h, --help        Show this help
 EOF
 }
 
-OPT_URL= OPT_NAME= OPT_LOCATION= OPT_INTERVAL= OPT_BROWSER= OPT_USER= SKIP_PKGS=0
+OPT_URL= OPT_NAME= OPT_LOCATION= OPT_INTERVAL= OPT_BROWSER= OPT_USER= OPT_UPDATE= SKIP_PKGS=0
 SET_NAME=0 SET_LOCATION=0 SET_BROWSER=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -65,6 +68,8 @@ while [ $# -gt 0 ]; do
     --user)       [ $# -ge 2 ] || die "--user needs a value"; OPT_USER=$2; shift 2 ;;
     --user=*)     OPT_USER=${1#*=}; shift ;;
     --skip-packages) SKIP_PKGS=1; shift ;;
+    --no-remote-update) OPT_UPDATE=no; shift ;;
+    --remote-update) OPT_UPDATE=yes; shift ;;
     -h|--help)    usage; exit 0 ;;
     *)            usage >&2; die "unknown option: $1" ;;
   esac
@@ -150,11 +155,17 @@ grep -q '^VERSION = ' "$TMP/headsup_driver.py" || die "downloaded headsup_driver
 "$PY" -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$TMP/headsup_driver.py" \
   || die "headsup_driver.py failed a syntax check"
 fetch uninstall.sh || warn "could not fetch uninstall.sh (continuing)"
+if fetch headsup-update.sh && bash -n "$TMP/headsup-update.sh" 2>/dev/null; then HAVE_UPDATER=1
+else HAVE_UPDATER=0; warn "could not fetch headsup-update.sh; updating the driver from the server will not work"; fi
 fetch README.md >/dev/null 2>&1 || true
 
 install -d -m 0755 "$INSTALL_DIR"
 install -m 0755 "$TMP/headsup_driver.py" "$DRIVER"
 [ -f "$TMP/uninstall.sh" ] && install -m 0755 "$TMP/uninstall.sh" "$INSTALL_DIR/uninstall.sh"
+if [ "$HAVE_UPDATER" = 1 ]; then install -m 0755 -o root -g root "$TMP/headsup-update.sh" "$UPDATER"; else rm -f "$UPDATER"; fi
+# A fresh install is the version to keep: forget any self-update still waiting to be confirmed.
+rm -f "$INSTALL_DIR/.update-pending"
+systemctl stop headsup-driver-update-check.timer >/dev/null 2>&1 || true
 [ -f "$TMP/README.md" ] && install -m 0644 "$TMP/README.md" "$INSTALL_DIR/README.md"
 VERSION=$("$PY" "$DRIVER" version)
 ok "installed $DRIVER (version $VERSION)"
@@ -169,8 +180,11 @@ ok "installed $DRIVER (version $VERSION)"
   echo "DRIVER_LOCATION=$LOCATION"
   echo "HEARTBEAT_INTERVAL=$INTERVAL"
   echo "BROWSER=$BROWSER"
+  [ -z "$OPT_UPDATE" ] || echo "ALLOW_UPDATE=$OPT_UPDATE"
   if [ -r "$CONF" ]; then  # keep any extra keys an admin added by hand
-    grep -Ev '^[[:space:]]*(#|$)|^[[:space:]]*(SCREEN_URL|DRIVER_NAME|DRIVER_LOCATION|HEARTBEAT_INTERVAL|BROWSER)[[:space:]]*=' "$CONF" || true
+    KEEP_NOT='SCREEN_URL|DRIVER_NAME|DRIVER_LOCATION|HEARTBEAT_INTERVAL|BROWSER'
+    [ -z "$OPT_UPDATE" ] || KEEP_NOT="$KEEP_NOT|ALLOW_UPDATE"
+    grep -Ev "^[[:space:]]*(#|\$)|^[[:space:]]*($KEEP_NOT)[[:space:]]*=" "$CONF" || true
   fi
 } > "$TMP/conf"
 install -m 0640 -o root -g "$G" "$TMP/conf" "$CONF"
@@ -245,17 +259,24 @@ if command -v iw >/dev/null; then
   done
 fi
 
-# ---------------------------------------------------------------- sudoers (reboot)
+# ---------------------------------------------------------------- sudoers (reboot, update)
 if command -v visudo >/dev/null; then
-  printf '# Written by headsup-driver install.sh: lets the agent reboot on server command.\n%s ALL=(root) NOPASSWD: /usr/bin/systemctl reboot\n' "$U" > "$TMP/sudoers"
+  {
+    echo "# Written by headsup-driver install.sh: lets the agent reboot the Pi and replace its"
+    echo "# own program (through the root-owned helper) when the server tells it to."
+    echo "$U ALL=(root) NOPASSWD: /usr/bin/systemctl reboot"
+    if [ "$HAVE_UPDATER" = 1 ]; then
+      echo "$U ALL=(root) NOPASSWD: $UPDATER apply, $UPDATER confirm"
+    fi
+  } > "$TMP/sudoers"
   if visudo -cf "$TMP/sudoers" >/dev/null; then
     install -m 0440 -o root -g root "$TMP/sudoers" "$SUDOERS"
-    ok "passwordless 'systemctl reboot' allowed for $U ($SUDOERS)"
+    ok "passwordless 'systemctl reboot' and driver updates allowed for $U ($SUDOERS)"
   else
-    warn "sudoers drop-in failed validation; remote reboot will not work"
+    warn "sudoers drop-in failed validation; remote reboot and driver updates will not work"
   fi
 else
-  warn "sudo/visudo not installed; remote reboot will not work"
+  warn "sudo/visudo not installed; remote reboot and driver updates will not work"
 fi
 
 # ---------------------------------------------------------------- systemd agent
@@ -273,6 +294,7 @@ User=$U
 Group=$G
 Environment=PYTHONUNBUFFERED=1
 Environment=HEADSUP_CONFIG=$CONF
+$( [ "$HAVE_UPDATER" = 1 ] && echo "ExecStartPre=-+$UPDATER check --starting" )
 ExecStart=$PY $DRIVER agent
 Restart=always
 RestartSec=5

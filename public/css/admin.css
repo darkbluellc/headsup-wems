@@ -52,6 +52,8 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
 .stats dt { color: var(--muted); font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; }
 .stats dd { margin: 0; overflow-wrap: anywhere; }
 .stats .bad { color: var(--danger); font-weight: 500; }
+.update-note { font-size: 0.85rem; margin-top: 0.3rem; }
+.update-note.bad { color: var(--danger); }
 .kv { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: 0.25rem 0.8rem; font-size: 0.9rem; }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; overflow-wrap: anywhere; }

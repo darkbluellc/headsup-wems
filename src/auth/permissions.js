@@ -15,6 +15,7 @@ const PERMISSIONS = {
     'drivers.view': 'View Raspberry Pi drivers and their health',
     'drivers.manage': 'Rename, relocate, command and remove drivers',
     'drivers.screenshot': 'Take and view screenshots of what a driver\'s TV is showing',
+    'drivers.update': 'Update the driver program on a Raspberry Pi to the version this server has',
     'users.manage': 'Manage users, roles and identity-provider role mappings',
     'settings.manage': 'Change organization settings',
     'audit.view': 'View the audit log',
