@@ -1,110 +1,83 @@
-async function getNotes() {
-    const response = await fetch('/notes');
-    checkResult(response);
-    const notes = (await response.json()).data;
-    let html = '';
-    if (notes.length !== 0) {
-        for (const {id, note} of notes) {
-            const currentHtml = `
-        <div class="form-group">
-        <button
-        class="btn btn-sm btn-outline-danger"
-        id="note${id}"
-        onclick="deleteNote(${id})">
-        <i class="fa fa-times" aria-hidden="true"></i> Delete
-        </button>
-        <label for="note${id}">${note}</label>
+/* global io */
+import { html, render, useState, useEffect } from '/vendor/htm-preact.mjs';
+import { api } from './common.mjs';
+import { BoardEditor } from './board-editor.mjs';
+import { Toast } from './admin/ui.mjs';
+import { UnitsPage } from './admin/units.mjs';
+import { ScreensPage } from './admin/screens.mjs';
+import { DriversPage } from './admin/drivers.mjs';
+import { AccessPage } from './admin/access.mjs';
+import { VehiclesPage, LocationsPage, NotesPage, PeoplePage, SettingsPage, AuditPage } from './admin/misc.mjs';
+
+// Each tab lists the permissions that reveal it; the server enforces the same rules.
+const TABS = [
+    { id: 'board', label: 'Board', perms: ['board.edit'] },
+    { id: 'notes', label: 'Notes', perms: ['announcements.manage'] },
+    { id: 'people', label: 'People', perms: ['people.manage'] },
+    { id: 'units', label: 'Units', perms: ['units.manage'] },
+    { id: 'vehicles', label: 'Vehicles', perms: ['vehicles.manage'] },
+    { id: 'locations', label: 'Locations', perms: ['locations.manage'] },
+    { id: 'screens', label: 'Screens', perms: ['screens.view', 'screens.manage'] },
+    { id: 'drivers', label: 'Drivers', perms: ['drivers.view', 'drivers.manage'] },
+    { id: 'access', label: 'Access', perms: ['users.manage'] },
+    { id: 'audit', label: 'Audit log', perms: ['audit.view'] },
+    { id: 'settings', label: 'Settings', perms: ['settings.manage'] },
+];
+
+function App() {
+    const [meta, setMeta] = useState(null);
+    const [session, setSession] = useState(null);
+    const [socket, setSocket] = useState(null);
+    const [tab, setTab] = useState(location.hash.slice(1) || null);
+
+    useEffect(() => {
+        Promise.all([api('GET', '/api/admin/meta'), api('GET', '/api/session')])
+            .then(([m, s]) => {
+                setMeta(m);
+                setSession(s);
+                setSocket(io({ transports: ['websocket', 'polling'] }));
+            })
+            .catch(() => { location.href = '/login'; });
+        const onHash = () => setTab(location.hash.slice(1));
+        window.addEventListener('hashchange', onHash);
+        return () => window.removeEventListener('hashchange', onHash);
+    }, []);
+
+    if (!meta || !session || !socket) return null;
+    const tabs = TABS.filter((t) => t.perms.some((p) => meta.me.permissions.includes(p)));
+    const current = tabs.find((t) => t.id === tab) || tabs[0];
+    const logout = async () => {
+        await api('POST', '/auth/logout');
+        location.href = '/login';
+    };
+    const pages = {
+        board: () => html`<${BoardEditor} session=${session} socket=${socket} onAuthLost=${() => { location.href = '/login'; }} />`,
+        notes: () => html`<${NotesPage} />`,
+        people: () => html`<${PeoplePage} />`,
+        units: () => html`<${UnitsPage} />`,
+        vehicles: () => html`<${VehiclesPage} />`,
+        locations: () => html`<${LocationsPage} />`,
+        screens: () => html`<${ScreensPage} meta=${meta} socket=${socket} />`,
+        drivers: () => html`<${DriversPage} meta=${meta} socket=${socket} />`,
+        access: () => html`<${AccessPage} meta=${meta} />`,
+        audit: () => html`<${AuditPage} />`,
+        settings: () => html`<${SettingsPage} />`,
+    };
+
+    return html`
+        <div class="topbar">
+            <div class="grow"><h1>${session.orgName} crew board</h1><div class="sub">Signed in as ${meta.me.name}</div></div>
+            <button onClick=${logout}>Sign out</button>
         </div>
-        `;
-            html += currentHtml;
-        }
-    }
-    else {
-        html = '<div class="no-current-notes">There are no current notes!</div>';
-    }
-    document.querySelector('#notes').innerHTML = html;
+        <div class="admin">
+            <nav aria-label="Admin sections">
+                ${tabs.map((t) => html`
+                    <button key=${t.id} class=${current && t.id === current.id ? 'active' : ''} aria-current=${current && t.id === current.id ? 'page' : null}
+                        onClick=${() => { location.hash = t.id; }}>${t.label}</button>`)}
+            </nav>
+            <main>${current ? html`<div key=${current.id}>${pages[current.id]()}</div>` : html`<p>You do not have access to any admin pages.</p>`}</main>
+        </div>
+        <${Toast} />`;
 }
 
-async function createItem(category) {
-    if (category != 'note' && category != 'mishap') {
-        console.log('Unknown item');
-        return;
-    }
-    const item = document.querySelector(`#add-a-${category}`).value;
-    if (item === '') return;
-    if (category == 'note') {
-        await postToServer('/note/create', {note: item});
-    } else if (category == 'mishap') {
-        await postToServer('/mishap/create', {mishap: item});
-    }
-    document.querySelector(`#add-a-${category}`).value = '';
-}
-
-// eslint-disable-next-line no-unused-vars
-async function createNote() {
-    await createItem('note');
-    await getNotes();
-}
-
-// eslint-disable-next-line no-unused-vars
-async function deleteNote(note_id) {
-    await postToServer('/note/delete', {note: note_id});
-    await getNotes();
-}
-
-// eslint-disable-next-line no-unused-vars
-async function createMishap() {
-    await createItem('mishap');
-}
-
-async function generateCategoryDropdown() {
-    const response = await fetch('/public/js/call-categories.json');
-    checkResult(response);
-    const categories = await response.json();
-    for (const category of categories) {
-        const option = document.createElement('option');
-        option.value = category;
-        option.textContent = category;
-        document.querySelector('#category').appendChild(option);
-    }
-}
-
-// eslint-disable-next-line no-unused-vars
-async function addCall() {
-    const prid = document.querySelector('#prid').value;
-    const cc = document.querySelector('#tic').value;
-    const driver = document.querySelector('#driver').value;
-    const category = document.querySelector('#category').value;
-    const response = document.querySelector('#response').value;
-    const call_data = { prid, cc, driver, category, response };
-    await postToServer('/call/create',call_data);
-    document.querySelector('#prid').value = '';
-    document.querySelector('#tic').value = '';
-    document.querySelector('#driver').value = '';
-    document.querySelector('#category').value = '';
-    document.querySelector('#response').value = '';
-}
-
-async function postToServer(endpoint, body) {
-    const queryString = window.location.search;
-    const urlParams = new URLSearchParams(queryString);
-    const token = urlParams.get('token');
-    const response = await fetch(endpoint + '?token=' + token, {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json'
-        },
-        redirect: 'follow',
-        body: JSON.stringify(body)
-    });
-    checkResult(response);
-}
-
-function checkResult(response) {
-    if (!response.ok) {
-        throw response.statusText;
-    }
-}
-
-getNotes();
-generateCategoryDropdown();
+render(html`<${App} />`, document.getElementById('app'));

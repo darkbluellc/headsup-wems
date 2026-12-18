@@ -1,0 +1,249 @@
+/* global io */
+import { fmtRange, groupSlots, shiftWindow } from './common.mjs';
+
+const token = location.pathname.split('/').filter(Boolean).pop();
+const CACHE_KEY = `headsup:screen:${token.slice(0, 8)}`;
+const $ = (id) => document.getElementById(id);
+
+let data = null; // last payload from /api/screen/:token/board
+let clockOffset = 0; // server time minus this device's time, so a Pi with a bad clock still shows the right time
+let buildId = null;
+let lastGood = Date.now();
+
+const now = () => new Date(Date.now() + clockOffset);
+
+function el(tag, className, text) {
+    const n = document.createElement(tag);
+    if (className) n.className = className;
+    if (text !== undefined && text !== null) n.textContent = text;
+    return n;
+}
+
+// ---------- rendering ----------
+function renderUnit(unit, board) {
+    const cell = el('div', `supercell ${unit.kind}`);
+    const h3 = el('h3', null, unit.name);
+    if (unit.vehicle) h3.append(el('span', 'vehicle', unit.vehicle.number));
+    cell.append(h3);
+
+    const crew = el('div', 'crew');
+    if (unit.status === 'down') {
+        crew.append(el('h4', 'down', 'DOWN'));
+    } else {
+        const t = now();
+        for (const g of groupSlots(unit.slots)) {
+            const shift = el('div', 'shift');
+            const w = shiftWindow(board.date, g.start, g.end, board.rollover);
+            shift.dataset.from = w.from.getTime();
+            shift.dataset.to = w.to.getTime();
+            if (t >= w.to) shift.classList.add('past');
+            else if (t >= w.from) shift.classList.add('now');
+            const filled = g.slots.filter((s) => s.person);
+            const open = g.slots.length - filled.length;
+            for (const s of filled) shift.append(el('h4', null, s.person));
+            // A fully open crew is one OPEN line; a partly open crew shows each missing seat.
+            if (open && !filled.length) shift.append(el('h4', 'open', open > 1 ? `OPEN ×${open}` : 'OPEN'));
+            else for (let i = 0; i < open; i++) shift.append(el('h4', 'open', 'OPEN'));
+            shift.append(el('p', null, fmtRange(g.start, g.end)));
+            crew.append(shift);
+        }
+    }
+    cell.append(crew, el('div', 'notes', unit.note || ''));
+    return cell;
+}
+
+function render() {
+    if (!data) return;
+    const { screen, org, board, weather } = data;
+    document.body.classList.toggle('dark', screen.theme === 'dark');
+    document.title = `${org.name} | ${screen.name}`;
+    $('org').textContent = org.name;
+    $('location').textContent = screen.locationName || '';
+
+    const display = $('display');
+    display.replaceChildren();
+    const rows = new Map();
+    for (const u of board.units) {
+        const key = u.sectionId ?? 'none';
+        if (!rows.has(key)) rows.set(key, el('div', 'row-units'));
+        rows.get(key).append(renderUnit(u, board));
+    }
+    if (!rows.size) display.append(el('div', 'empty', 'No units on this screen yet. Add them in the admin page.'));
+    for (const row of rows.values()) display.append(row);
+
+    const notes = screen.showAnnouncements ? board.announcements : [];
+    $('notes').hidden = !notes.length;
+    $('notes-title').textContent = org.announcementsTitle || 'Notes';
+    $('notes-body').replaceChildren(...notes.map((a) => el('p', null, a.body)));
+
+    renderWeather(screen.showWeather ? weather : null);
+    $('footer').hidden = $('notes').hidden && $('weather').hidden && $('qr').hidden;
+    fit();
+}
+
+function renderWeather(w) {
+    $('weather').hidden = !w || !w.now;
+    const body = $('weather-body');
+    body.replaceChildren();
+    if (!w || !w.now) return;
+    const nowBox = el('div');
+    nowBox.append(el('div', 'now-temp', `${w.now.temperature}°`), el('div', null, w.now.shortForecast), el('div', null, w.now.wind));
+    body.append(nowBox);
+    for (const p of w.periods.slice(0, 2)) {
+        const box = el('div', 'period');
+        box.append(el('b', null, p.name), el('span', null, `${p.isDaytime ? 'High' : 'Low'} ${p.temperature}° · ${p.shortForecast}`));
+        body.append(box);
+    }
+    if (w.alerts.length) {
+        const a = el('div', 'alerts');
+        for (const alert of w.alerts) a.append(el('div', null, `⚠ ${alert.event}`));
+        body.append(a);
+    }
+}
+
+// Sizes the root font so the whole board fits: start large, shrink until nothing overflows
+// vertically, and keep shrinking (down to a floor) while any name is cut off.
+function fit() {
+    const root = document.documentElement;
+    const display = $('display');
+    const start = Math.max(12, Math.round(window.innerWidth * 0.0135 * 10) / 10);
+    const nameFloor = start * 0.62;
+    let size = start;
+    const overflows = () => display.scrollHeight > display.clientHeight + 1
+        || document.body.scrollHeight > window.innerHeight + 1;
+    const namesCut = () => [...display.querySelectorAll('h4, h3')].some((n) => n.scrollWidth > n.clientWidth + 1);
+    root.style.fontSize = `${size}px`;
+    while (size > 8 && (overflows() || (size > nameFloor && namesCut()))) {
+        size -= 0.5;
+        root.style.fontSize = `${size}px`;
+    }
+}
+
+function tickClock() {
+    const t = now();
+    $('date').textContent = t.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+    $('time').textContent = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
+    for (const shift of document.querySelectorAll('.shift')) {
+        const from = Number(shift.dataset.from);
+        const to = Number(shift.dataset.to);
+        shift.classList.toggle('past', t >= to);
+        shift.classList.toggle('now', t >= from && t < to);
+    }
+}
+
+function setStatus(text) {
+    $('status').hidden = !text;
+    $('status').textContent = text || '';
+}
+
+// ---------- data ----------
+let loading = null;
+let queued = false;
+async function load() {
+    if (loading) {
+        queued = true;
+        return loading;
+    }
+    loading = (async () => {
+        try {
+            const res = await fetch(`/api/screen/${encodeURIComponent(token)}/board`, { cache: 'no-store' });
+            if (res.status === 404) return revoked();
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const sent = Date.now();
+            data = await res.json();
+            clockOffset = data.serverTime - sent;
+            if (Math.abs(clockOffset) < 2000) clockOffset = 0;
+            lastGood = Date.now();
+            try {
+                localStorage.setItem(CACHE_KEY, JSON.stringify(data));
+            } catch {
+                // storage full or unavailable; the cache is only a convenience
+            }
+            render();
+            tickClock();
+        } catch (err) {
+            console.warn('board load failed', err);
+        } finally {
+            loading = null;
+            if (queued) {
+                queued = false;
+                load();
+            }
+        }
+    })();
+    return loading;
+}
+
+function revoked() {
+    data = null;
+    try {
+        localStorage.removeItem(CACHE_KEY);
+    } catch {
+        // ignore
+    }
+    $('display').replaceChildren(el('div', 'empty', 'This screen link is no longer valid. Ask an admin for the new URL.'));
+    $('footer').hidden = true;
+}
+
+// Show the last board we had straight away, so a Pi that boots before the network is up
+// (or during a server restart) is not blank.
+try {
+    const cached = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+    if (cached) {
+        data = cached;
+        render();
+    }
+} catch {
+    // ignore a bad cache
+}
+
+const socket = io({ auth: { screenToken: token }, transports: ['websocket', 'polling'] });
+socket.on('connect', () => {
+    setStatus('');
+    load();
+});
+socket.on('disconnect', () => setStatus('Reconnecting…'));
+socket.on('connect_error', (err) => {
+    if (err && err.message === 'invalid screen') revoked();
+    else setStatus('Reconnecting…');
+});
+socket.on('hello', (h) => {
+    // The server restarted with a new build: reload to pick up new page code.
+    if (buildId && h.buildId !== buildId) location.reload();
+    buildId = h.buildId;
+});
+socket.on('board:changed', () => load());
+socket.on('weather', (w) => {
+    if (!data) return;
+    data.weather = w;
+    renderWeather(data.screen.showWeather ? w : null);
+    fit();
+});
+socket.on('qr', (qr) => {
+    $('qr').hidden = !qr;
+    // The SVG comes from our own server's QR generator.
+    $('qr-code').innerHTML = qr ? qr.svg : '';
+    $('footer').hidden = $('notes').hidden && $('weather').hidden && $('qr').hidden;
+    fit();
+});
+socket.on('reload', () => location.reload());
+socket.on('revoked', revoked);
+
+setInterval(tickClock, 1000);
+setInterval(load, 5 * 60 * 1000); // safety net if a push is ever missed
+setInterval(() => {
+    if (!socket.connected && Date.now() - lastGood > 60000) {
+        const mins = Math.round((Date.now() - lastGood) / 60000);
+        setStatus(`Offline for ${mins} min — showing the last known board`);
+    }
+}, 15000);
+window.addEventListener('resize', fit);
+document.fonts && document.fonts.ready.then(fit);
+tickClock();
+
+// Ask the browser to keep the display awake (the Pi driver also disables blanking).
+if ('wakeLock' in navigator) {
+    const lock = () => navigator.wakeLock.request('screen').catch(() => {});
+    lock();
+    document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && lock());
+}

@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex">
+  <title>Sign in | Crew board</title>
+  <link rel="stylesheet" href="/vendor/roboto/400.css">
+  <link rel="stylesheet" href="/vendor/roboto/500.css">
+  <link rel="stylesheet" href="/vendor/roboto/700.css">
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+  <div class="center-card"><div class="card">
+    <h1>Crew board admin</h1>
+    <p class="muted" id="intro">Sign in to manage the board.</p>
+    <form id="form" hidden>
+      <div class="field">
+        <label for="password">Admin password</label>
+        <input id="password" type="password" autocomplete="current-password" required autofocus>
+      </div>
+      <p class="error" id="error" hidden></p>
+      <button class="primary" type="submit" style="width:100%">Sign in</button>
+    </form>
+    <p id="oidc" hidden style="margin-top:0.8rem"><a class="btn" id="oidc-link" style="width:100%"></a></p>
+  </div></div>
+  <script type="module" src="/static/js/login.js"></script>
+</body>
+</html>

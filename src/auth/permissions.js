@@ -1,0 +1,36 @@
+'use strict';
+
+// Every permission the app checks. Roles are named sets of these; '*' grants all.
+const PERMISSIONS = {
+    'board.edit': 'Edit the board for today and the next few days',
+    'board.edit_any_date': 'Edit the board for any date',
+    'board.reset': 'Reset a unit\'s day back to its standard shifts',
+    'announcements.manage': 'Manage the notes shown on screens',
+    'people.manage': 'Edit and remove names in the saved crew roster',
+    'units.manage': 'Manage units, board sections and standard shifts',
+    'vehicles.manage': 'Manage vehicles',
+    'locations.manage': 'Manage locations',
+    'screens.view': 'View screens and whether they are connected',
+    'screens.manage': 'Create, change and delete screens and their tokens',
+    'drivers.view': 'View Raspberry Pi drivers and their health',
+    'drivers.manage': 'Rename, relocate, command and remove drivers',
+    'users.manage': 'Manage users, roles and identity-provider role mappings',
+    'settings.manage': 'Change organization settings',
+    'audit.view': 'View the audit log',
+};
+
+const ALL_PERMISSIONS = Object.keys(PERMISSIONS);
+
+// QR-code editors get exactly this, scoped to the units on the screen they scanned.
+const QR_PERMISSIONS = ['board.edit'];
+
+function expand(perms) {
+    const set = new Set();
+    for (const p of perms) {
+        if (p === '*') ALL_PERMISSIONS.forEach((x) => set.add(x));
+        else if (PERMISSIONS[p]) set.add(p);
+    }
+    return set;
+}
+
+module.exports = { PERMISSIONS, ALL_PERMISSIONS, QR_PERMISSIONS, expand };

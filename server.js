@@ -1,87 +1,34 @@
-//node packages
-const express = require('express');
-const path = require('path');
-const mariadb = require('mariadb');
-const bodyParser = require('body-parser');
-const server = require('http').Server(app);
-const io = require('socket.io')(server);
-const cron = require('node-cron');
-require('dotenv').config();
+'use strict';
 
-//local packages
-const { getWemsSchedule } = require('./utilities/schedule.js');
+// Loads .env when present (Node 22+), without a dotenv dependency.
+try {
+    process.loadEnvFile();
+} catch {
+    // no .env file; use the real environment
+}
 
-//package configuration
-const app = express();
+const config = require('./src/config');
+const { createApp } = require('./src/app');
 
-//local configuration
-const pool = mariadb.createPool({
-    host: process.env.DB_HOST,
-    user: process.env.DB_USER,
-    password: process.env.DB_PASSWORD,
-    connectionLimit: 10,
-    charset: 'utf8mb4',
-});
+const { server, close } = createApp(config);
 
-//globals
-const PORT = process.env.PORT || 8080;
-const SCHEDULE_URL = process.env.SCHEDULE_URL;
-const WEMS_ACCESS_TOKEN = process.env.WEMS_ACCESS_TOKEN;
-
-// app.use(bodyParser.urlencoded({ extended: true }));
-app.use(bodyParser.json());
-
-app.use('/public', express.static(path.join(__dirname, 'public')));
-
-app.get('/suncalc.js', (_, res) => {
-    res.sendFile(path.join(__dirname, 'node_modules', 'suncalc', 'suncalc.js'));
-});
-
-//TODO: add server or health info to this page
-app.get('/', (req, res) => {
-    res.sendStatus(200);
-});
-
-app.get('/wems', (req, res) => {
-    if (WEMS_ACCESS_TOKEN !== req.query.token) {
-        res.sendStatus(403);
-    } else {
-        res.sendFile(path.join(__dirname, 'public/wems.html'));
+server.listen(config.port, () => {
+    console.log(`headsup is up on port ${config.port}`);
+    if (!config.adminPassword && !config.oidc.enabled) {
+        console.warn('ADMIN_PASSWORD is not set: nobody can sign in to /admin.');
+    }
+    if (!config.publicUrl) {
+        console.warn('PUBLIC_URL is not set: QR codes and screen URLs use whatever address each request came in on.');
     }
 });
 
-// app.get('/comms', (req, res) => {
-//     if (WEBSITE_ACCESS_TOKEN !== req.query.token) {
-//         res.sendStatus(403);
-//     } else {
-//         res.sendFile(path.join(__dirname, 'public/admin.html'));
-//     }
-// });
-
-// app.get('/lf', (req, res) => {
-//     if (WEBSITE_ACCESS_TOKEN !== req.query.token) {
-//         res.sendStatus(403);
-//     } else {
-//         res.sendFile(path.join(__dirname, 'public/admin.html'));
-//     }
-// });
-
-io.on('connection', async () => {
-    io.emit('notes', await notes.getNotes(pool));
-    io.emit('crews', await crews.getCrew(pool));
-    io.emit('calls', await calls.getTotalCalls(pool));
-    io.emit('mishaps', await mishap.getTotalMishaps(pool));
-});
-
-setInterval(async () => {
-    io.emit('crews', await crews.getCrew(pool));
-}, 60000);
-
-cron.schedule('* * * * *', () => {
-    getWemsSchedule();
-});
-
-server.listen(PORT, () => {
-    console.log('crewboard is up!');
-    io.emit('refresh');
-});
+for (const sig of ['SIGINT', 'SIGTERM']) {
+    process.on(sig, () => {
+        server.close(() => {
+            close();
+            process.exit(0);
+        });
+        // Don't wait forever on open sockets.
+        setTimeout(() => process.exit(0), 3000).unref();
+    });
+}

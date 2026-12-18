@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex">
+  <title>Crew board</title>
+  <link rel="stylesheet" href="/vendor/roboto/400.css">
+  <link rel="stylesheet" href="/vendor/roboto/500.css">
+  <link rel="stylesheet" href="/vendor/roboto/700.css">
+  <link rel="stylesheet" href="/vendor/roboto/900.css">
+  <link rel="stylesheet" href="/static/css/screen.css">
+</head>
+<body>
+  <header id="header">
+    <div class="brand"><span id="org"></span><span id="location"></span></div>
+    <div class="datetime"><b id="date"></b><span id="time"></span></div>
+  </header>
+  <main id="display"></main>
+  <footer id="footer">
+    <section id="notes" hidden><h1 id="notes-title">Notes</h1><div id="notes-body"></div></section>
+    <section id="weather" hidden><h1>Weather</h1><div id="weather-body"></div></section>
+    <aside id="qr" hidden><div id="qr-code"></div><span>Scan to edit</span></aside>
+  </footer>
+  <div id="status" hidden></div>
+  <script src="/socket.io/socket.io.js"></script>
+  <script type="module" src="/static/js/screen.js"></script>
+</body>
+</html>

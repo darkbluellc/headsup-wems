@@ -1,5 +1,6 @@
 node_modules
+.env
 *.env
-database
+data/
 .DS_Store
-google-creds.json
+.claude/

@@ -1,0 +1,56 @@
+.admin { display: grid; grid-template-columns: 200px minmax(0, 1fr); min-height: calc(100vh - 58px); }
+.admin nav { background: #fff; border-right: 1px solid var(--line); padding: 0.6rem; display: flex; flex-direction: column; gap: 0.15rem; }
+.admin nav button { justify-content: flex-start; border: 0; background: none; width: 100%; font-weight: 400; }
+.admin nav button.active { background: #e5eefb; color: var(--accent); font-weight: 500; }
+.admin main { padding: 1.2rem; min-width: 0; }
+.admin main > .editor { padding: 0; max-width: none; }
+.page-head { display: flex; align-items: center; gap: 0.8rem; margin-bottom: 1rem; flex-wrap: wrap; }
+.page-head h2 { font-size: 1.3rem; flex: 1 1 auto; }
+.page-head p { flex-basis: 100%; margin: 0; color: var(--muted); }
+h3.sub { font-size: 1rem; margin: 1.4rem 0 0.5rem; }
+
+table.list { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+table.list th, table.list td { text-align: left; padding: 0.55rem 0.7rem; border-bottom: 1px solid #eef0f3; vertical-align: middle; }
+table.list th { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); background: #fafbfc; }
+table.list tr:last-child td { border-bottom: 0; }
+table.list td.actions { text-align: right; white-space: nowrap; }
+table.list td.actions button { margin-left: 0.3rem; }
+table.list tr.inactive td { color: var(--muted); }
+.table-wrap { overflow-x: auto; }
+.empty-state { background: var(--card); border: 1px dashed var(--line); border-radius: 12px; padding: 1.4rem; color: var(--muted); text-align: center; }
+
+.days { display: flex; gap: 0.25rem; flex-wrap: wrap; }
+.days label { margin: 0; }
+.days input { position: absolute; opacity: 0; pointer-events: none; }
+.days span { display: inline-flex; width: 2.4rem; height: 2.2rem; align-items: center; justify-content: center; border: 1px solid var(--line); border-radius: 8px; font-size: 0.85rem; cursor: pointer; background: #fff; }
+.days input:checked + span { background: var(--accent); border-color: var(--accent); color: #fff; }
+.days input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
+.shift-row { border: 1px solid var(--line); border-radius: 10px; padding: 0.7rem; margin-bottom: 0.7rem; }
+.shift-row .times { display: grid; grid-template-columns: 1fr 1fr 6.5rem; gap: 0.6rem; margin-top: 0.6rem; }
+.shift-row .seat { display: grid; grid-template-columns: 6rem 1fr 1fr; gap: 0.6rem; align-items: center; margin-top: 0.4rem; }
+.week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0.3rem; font-size: 0.78rem; margin-top: 0.4rem; }
+.week div { background: #f6f7f9; border-radius: 6px; padding: 0.3rem; min-height: 3rem; }
+.week b { display: block; margin-bottom: 0.15rem; }
+
+.perm-list { display: grid; gap: 0.35rem; }
+.unit-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 0.3rem; margin-top: 0.4rem; }
+code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85em; }
+.codebox { background: #f6f7f9; border: 1px solid var(--line); border-radius: 8px; padding: 0.6rem; overflow-wrap: anywhere; user-select: all; }
+
+.driver-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 0.9rem; }
+.driver h3 { font-size: 1.05rem; }
+.driver .meta { color: var(--muted); font-size: 0.85rem; }
+.stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.35rem 0.8rem; margin: 0.7rem 0; font-size: 0.88rem; }
+.stats dt { color: var(--muted); font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; }
+.stats dd { margin: 0; overflow-wrap: anywhere; }
+.stats .bad { color: var(--danger); font-weight: 500; }
+.kv { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: 0.25rem 0.8rem; font-size: 0.9rem; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
+
+@media (max-width: 760px) {
+  .admin { grid-template-columns: 1fr; }
+  .admin nav { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); }
+  .admin nav button { width: auto; white-space: nowrap; }
+  .shift-row .times { grid-template-columns: 1fr 1fr; }
+}
