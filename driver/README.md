@@ -7,7 +7,17 @@ Turns a Raspberry Pi connected to a station TV into a dedicated crew-board scree
   prompt, and restarts the browser if it exits (with backoff if it crash-loops).
 - **Agent** – a systemd service (`headsup-driver-agent`) running as the desktop user. Every
   30 s (or whatever the server asks for) it sends a heartbeat with health telemetry to the
-  server and runs remote commands: `reload` (restart the browser), `reboot`, `restart_agent`.
+  server and runs remote commands from admins:
+
+  | Command | What it does |
+  | --- | --- |
+  | `reload` | Restart the browser |
+  | `reboot` | Reboot the Pi |
+  | `restart_agent` | Restart the agent service |
+  | `screenshot` | Capture what the TV is showing and upload it to the server |
+
+  Each command runs at most once, and its result (success or a specific error) is reported
+  back on the next heartbeat.
 
 Works on Raspberry Pi OS Bookworm/Trixie desktop with X11 (LXDE), Wayland/wayfire or
 Wayland/labwc. Needs only Python 3.9+ (preinstalled) and Chromium (installed if missing).
@@ -29,8 +39,9 @@ Other options: `--interval SEC`, `--browser CMD`, `--user USER`, `--skip-package
 Re-running the installer is safe and is how you upgrade or change the URL/name/location;
 options you leave out keep their current values. The installer also enables desktop
 autologin and disables screen blanking (via `raspi-config`), turns off Wi-Fi power saving
-(NetworkManager), and lets the desktop user run `systemctl reboot` without a password (for
-the remote `reboot` command).
+(NetworkManager), installs the screenshot tools (`grim` for Wayland, `scrot` for X11), and
+lets the desktop user run `systemctl reboot` without a password (for the remote `reboot`
+command).
 
 Uninstall: `sudo /opt/headsup-driver/uninstall.sh` (add `--keep-state` to keep the driver ID).
 
@@ -79,6 +90,19 @@ headsup_driver.py version
 `heartbeat --once` sends a heartbeat without executing any commands the server returns
 (only the agent runs commands). `--dry-run` prints the request with the token masked.
 
+## Screenshots
+
+A screenshot is taken **only when an admin requests one** from the admin UI. Nothing is
+captured on a schedule. The image shows exactly what the TV shows: the whole display, all
+outputs. It is a JPEG (quality 80), and if it would exceed 5 MB it is retaken at lower
+quality or half scale. It is uploaded once to `POST {server}/api/driver/screenshot` with the
+screen token and is not kept on the Pi. The temporary file in `/run/user/<uid>` is deleted
+right after upload, and any leftover file is swept within 5 minutes.
+
+The capture is done by the kiosk process, because it runs inside the desktop session; the
+agent asks it through a request file. Telemetry reports `capabilities.screenshot` so the
+admin UI can disable the button when no capture tool is installed.
+
 ## Telemetry sent
 
 Each heartbeat (`POST {server}/api/driver/heartbeat`, `Authorization: Bearer <token>`)
@@ -93,8 +117,9 @@ contains the driver ID, version, suggested name/location, results of previous co
 - **Kiosk** – whether the browser is running, its pid, browser, X11/Wayland, start time and
   restart count
 - **Time** – NTP sync status, time zone, local time
+- **Capabilities** – whether a screenshot tool is installed
 
-Nothing else (no screenshots, no browsing data) is collected. Run
+Nothing else is collected: no browsing data, and screenshots only on an admin's request. Run
 `python3 /opt/headsup-driver/headsup_driver.py telemetry` to see exactly what is sent.
 
 ## Troubleshooting
@@ -115,4 +140,7 @@ Nothing else (no screenshots, no browsing data) is collected. Run
   so `/etc/sudoers.d/headsup-driver` is recreated.
 - **Under-voltage flags in telemetry** – use the official power supply; under-voltage
   causes random freezes and SD-card corruption.
+- **Screenshot fails** – the result message says why: "no screenshot tool installed"
+  (`sudo apt install grim` on Wayland, `scrot` on X11), "kiosk not running", or
+  "kiosk is running an older driver version" (reboot after upgrading).
 - **Mouse cursor visible** – on X11 install `unclutter`; on Wayland unplug the mouse.

@@ -24,7 +24,7 @@ module.exports = function qrTokens(secret, { rotateSeconds, graceSeconds }) {
     }
 
     // Returns the screen the token belongs to, or null if it is invalid or expired.
-    function verify(token, getScreen, now = Date.now()) {
+    async function verify(token, getScreen, now = Date.now()) {
         const m = /^([0-9a-z]{1,8})\.([0-9a-z]{1,12})\.([A-Za-z0-9_-]{16})$/.exec(String(token || ''));
         if (!m) return null;
         const screenId = parseInt(m[1], 36);
@@ -32,7 +32,7 @@ module.exports = function qrTokens(secret, { rotateSeconds, graceSeconds }) {
         const current = Math.floor(now / period);
         const fresh = w === current || (w === current - 1 && now - current * period < grace);
         if (!fresh) return null;
-        const screen = getScreen(screenId);
+        const screen = await getScreen(screenId);
         if (!screen || !screen.active || !screen.show_qr) return null;
         const expected = Buffer.from(sign(screen.id, screen.qr_epoch, w));
         const given = Buffer.from(m[3]);

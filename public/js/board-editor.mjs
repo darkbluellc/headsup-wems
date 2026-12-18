@@ -1,5 +1,6 @@
 import { html, useState, useEffect, useCallback, useRef } from '/vendor/htm-preact.mjs';
-import { api, fmtRange, groupSlots, addDays, longDate } from './common.mjs';
+import { api, fmtRange, groupSlots, addDays, longDate, parseDate, fmtDateTime } from './common.mjs';
+import { TimeInput } from './time-input.mjs';
 
 // The board editor used by both the QR edit page and the admin Board tab.
 //   session: /api/session payload (permissions, editWindow, today)
@@ -95,15 +96,21 @@ export function BoardEditor({ session, socket, onAuthLost }) {
 
 function DateBar({ session, date, setDate }) {
     const w = session.editWindow;
-    const label = (d) => (d === session.today ? 'Today' : d === addDays(session.today, 1) ? 'Tomorrow' : longDate(d));
+    const short = (d) => parseDate(d).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' });
+    const label = (d) => (d === session.today ? 'Today' : d === addDays(session.today, 1) ? 'Tomorrow'
+        : d === addDays(session.today, -1) ? 'Yesterday' : short(d));
     if (w) {
         const days = [];
         for (let d = w.from; d <= w.to; d = addDays(d, 1)) days.push(d);
         return html`
             <div class="datebar">
                 <h2>${longDate(date)}</h2>
-                ${days.length > 1 && days.map((d) => html`
-                    <button key=${d} class=${d === date ? 'primary small' : 'small'} onClick=${() => setDate(d)}>${label(d)}</button>`)}
+                ${days.length > 1 && html`
+                    <div class="days" role="tablist" aria-label="Day to edit">
+                        ${days.map((d) => html`
+                            <button key=${d} role="tab" aria-selected=${d === date} class=${d === date ? 'primary small' : 'small'}
+                                onClick=${() => setDate(d)}>${label(d)}</button>`)}
+                    </div>`}
             </div>`;
     }
     return html`
@@ -129,19 +136,28 @@ function UnitCard({ unit, open }) {
             </header>
             <div class="body">
                 ${unit.status === 'down' && html`<div class="down-banner">DOWN — crew hidden on the board</div>`}
-                ${groups.map((g) => html`
-                    <div class="shift-group" key=${`${g.start}-${g.end}`}>
-                        <div class="time">${fmtRange(g.start, g.end)}</div>
-                        ${g.slots.map((s) => html`
+                ${groups.map((g, i) => html`
+                    <div class="shift-group" key=${i}>
+                        <div class="time">${g.label ? `${g.label} · ` : ''}${fmtRange(g.start, g.end)}</div>
+                        ${g.slots.map((s) => (unit.feed
+                            ? html`<div key=${s.key} class=${`slot fixed ${s.person ? '' : 'open'}`}><span>${s.person || 'OPEN'}</span></div>`
+                            : html`
                             <button key=${s.key} class=${`slot ${s.person ? '' : 'open'}`} onClick=${() => open({ type: 'slot', unit, slot: s })}>
                                 <span>${s.person || 'OPEN'}</span><span class="edit">Edit</span>
-                            </button>`)}
+                            </button>`))}
                     </div>`)}
-                ${!groups.length && html`<p class="muted">No shifts today.</p>`}
+                ${!groups.length && !unit.feed && html`<p class="muted">No shifts this day.</p>`}
+                ${unit.feed && html`
+                    <p class="hint">
+                        ${groups.length ? 'On now. ' : ''}Filled automatically from the on-call schedule; it cannot be edited here.
+                        ${unit.feedStatus && !unit.feedStatus.ok && html` <b class="bad-text">The schedule could not be reached
+                            (last tried ${fmtDateTime(unit.feedStatus.fetchedAt)}).</b>`}
+                    </p>`}
                 ${unit.note && html`<div class="unit-note">${unit.note}</div>`}
-                <div class="unit-actions">
-                    <button class="small" onClick=${() => open({ type: 'slot', unit, slot: null, defaults: last })}>+ Add person</button>
-                </div>
+                ${!unit.feed && html`
+                    <div class="unit-actions">
+                        <button class="small" onClick=${() => open({ type: 'slot', unit, slot: null, defaults: last })}>+ Add person</button>
+                    </div>`}
             </div>
         </div>`;
 }
@@ -190,6 +206,7 @@ function SlotSheet({ unit, slot, defaults, people, actions, close }) {
     };
     const save = (e) => {
         e.preventDefault();
+        if (!start || !end) return;
         go(() => actions.saveSlot(unit, slot, { person: person.trim() || null, start, end }));
     };
     const suggestions = suggestNames(people, person);
@@ -209,14 +226,14 @@ function SlotSheet({ unit, slot, defaults, people, actions, close }) {
                 <div class="row">
                     <div class="field grow">
                         <label for="slot-start">Starts</label>
-                        <input id="slot-start" type="time" required value=${start} onInput=${(e) => setStart(e.target.value)} />
+                        <${TimeInput} id="slot-start" value=${start} onChange=${setStart} />
                     </div>
                     <div class="field grow">
                         <label for="slot-end">Ends</label>
-                        <input id="slot-end" type="time" required value=${end} onInput=${(e) => setEnd(e.target.value)} />
+                        <${TimeInput} id="slot-end" value=${end} onChange=${setEnd} />
                     </div>
                 </div>
-                <p class="hint">Change the times if this person works different hours than the rest of the crew.</p>
+                <p class="hint">24-hour times: type 0700 or 19:30. Change them if this person works different hours than the rest of the crew.</p>
                 <div class="row end" style="margin-top:1rem">
                     ${slot && html`<button type="button" class="danger" disabled=${busy}
                         onClick=${() => go(() => actions.removeSlot(unit, slot))}>Remove seat</button>`}
@@ -268,7 +285,7 @@ function UnitSheet({ unit, vehicles, canReset, actions, close }) {
                 </div>
                 <div class="field">
                     <label for="unit-note">Note shown under the unit</label>
-                    <input id="unit-note" value=${note} onInput=${(e) => setNote(e.target.value)} maxlength="300" placeholder="e.g. Bacc 9a-5p" />
+                    <input id="unit-note" value=${note} onInput=${(e) => setNote(e.target.value)} maxlength="300" placeholder="e.g. Training 09:00-17:00" />
                 </div>
                 <div class="row end" style="margin-top:1rem">
                     ${canReset && html`<button type="button" class="danger" disabled=${busy} onClick=${reset}>Reset to standard</button>`}

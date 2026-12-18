@@ -1,36 +1,29 @@
 'use strict';
 
 const ID_RE = /^[A-Za-z0-9-]{8,64}$/;
-const COMMANDS = ['reload', 'reboot', 'restart_agent'];
+const COMMANDS = ['reload', 'reboot', 'restart_agent', 'screenshot'];
 const MAX_TELEMETRY = 64 * 1024;
+const MAX_SCREENSHOT = 5 * 1024 * 1024;
+const IMAGE = {
+    'image/jpeg': (b) => b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
+    'image/png': (b) => b.length > 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+};
+const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
 
 module.exports = function driverService(db) {
-    const q = {
-        get: db.prepare('SELECT * FROM drivers WHERE id = ?'),
-        list: db.prepare(`SELECT d.*, l.name AS location_name, s.name AS screen_name FROM drivers d
-                          LEFT JOIN locations l ON l.id = d.location_id
-                          LEFT JOIN screens s ON s.id = d.screen_id
-                          ORDER BY l.name IS NULL, l.name, d.name`),
-        one: db.prepare(`SELECT d.*, l.name AS location_name, s.name AS screen_name FROM drivers d
-                         LEFT JOIN locations l ON l.id = d.location_id
-                         LEFT JOIN screens s ON s.id = d.screen_id WHERE d.id = ?`),
-        locationByName: db.prepare('SELECT id FROM locations WHERE lower(name) = lower(?)'),
-        event: db.prepare('INSERT INTO driver_events (driver_id, type, details) VALUES (?, ?, ?)'),
-        pending: db.prepare('SELECT id, type FROM driver_commands WHERE driver_id = ? AND delivered_at IS NULL ORDER BY id'),
-        deliver: db.prepare('UPDATE driver_commands SET delivered_at = unixepoch() WHERE id = ?'),
-        // The latest result for a command wins (a reboot can report "rebooting", then a failure).
-        result: db.prepare(`UPDATE driver_commands SET completed_at = unixepoch(), ok = ?, message = ?
-                            WHERE id = ? AND driver_id = ?`),
-    };
+    const ONE = `SELECT d.*, l.name AS location_name, s.name AS screen_name,
+                        p.taken_at AS screenshot_at, p.size AS screenshot_size
+                 FROM drivers d
+                 LEFT JOIN locations l ON l.id = d.location_id
+                 LEFT JOIN screens s ON s.id = d.screen_id
+                 LEFT JOIN driver_screenshots p ON p.driver_id = d.id`;
+
+    const event = (id, type, details) => db.run('INSERT INTO driver_events (driver_id, type, details) VALUES (?, ?, ?)',
+        id, type, details ? JSON.stringify(details) : null);
 
     function present(d) {
         if (!d) return null;
-        let telemetry = null;
-        try {
-            telemetry = d.telemetry ? JSON.parse(d.telemetry) : null;
-        } catch {
-            telemetry = null;
-        }
+        const telemetry = d.telemetry && typeof d.telemetry === 'object' ? d.telemetry : null;
         return {
             id: d.id,
             name: d.name,
@@ -46,75 +39,96 @@ module.exports = function driverService(db) {
             firstSeenAt: d.first_seen_at,
             lastSeenAt: d.last_seen_at,
             telemetry,
+            canScreenshot: Boolean(telemetry && telemetry.capabilities && telemetry.capabilities.screenshot),
+            screenshot: d.screenshot_at ? { takenAt: d.screenshot_at, size: d.screenshot_size } : null,
         };
     }
 
-    const heartbeat = db.transaction((screen, body, remoteIp) => {
+    const getOne = async (id) => present(await db.get(`${ONE} WHERE d.id = ?`, id));
+
+    const heartbeat = (screen, body, remoteIp) => db.tx(async () => {
         const id = String(body.driverId || '');
-        if (!ID_RE.test(id)) throw Object.assign(new Error('Invalid driverId'), { status: 400 });
+        if (!ID_RE.test(id)) throw bad('Invalid driverId');
         let telemetry = body.telemetry && typeof body.telemetry === 'object' ? JSON.stringify(body.telemetry) : null;
         if (telemetry && telemetry.length > MAX_TELEMETRY) telemetry = JSON.stringify({ error: 'telemetry too large' });
         const hostname = body.telemetry && typeof body.telemetry.hostname === 'string' ? body.telemetry.hostname.slice(0, 100) : null;
         const version = typeof body.version === 'string' ? body.version.slice(0, 40) : null;
 
-        let existing = q.get.get(id);
         const events = [];
-        if (!existing) {
-            const name = String(body.suggestedName || hostname || 'New driver').slice(0, 80);
-            const loc = body.suggestedLocation ? q.locationByName.get(String(body.suggestedLocation)) : null;
-            db.prepare('INSERT INTO drivers (id, name, location_id, screen_id) VALUES (?, ?, ?, ?)')
-                .run(id, name, loc ? loc.id : null, screen.id);
-            q.event.run(id, 'registered', JSON.stringify({ screenId: screen.id, remoteIp }));
+        const name = String(body.suggestedName || hostname || 'New driver').slice(0, 80);
+        const loc = body.suggestedLocation
+            ? await db.get('SELECT id FROM locations WHERE lower(name) = lower(?)', String(body.suggestedLocation)) : null;
+        const inserted = await db.run(`INSERT INTO drivers (id, name, location_id, screen_id) VALUES (?, ?, ?, ?)
+                                       ON CONFLICT (id) DO NOTHING`, id, name, loc ? loc.id : null, screen.id);
+        if (inserted.changes) {
+            await event(id, 'registered', { screenId: screen.id, remoteIp });
             events.push('registered');
-            existing = q.get.get(id);
         }
+        const existing = await db.get('SELECT * FROM drivers WHERE id = ? FOR UPDATE', id);
         if (!existing.online) {
-            q.event.run(id, 'online', JSON.stringify({ remoteIp }));
+            await event(id, 'online', { remoteIp });
             events.push('online');
         }
-        if (existing.screen_id !== screen.id) {
-            q.event.run(id, 'screen_changed', JSON.stringify({ from: existing.screen_id, to: screen.id }));
-        }
-        db.prepare(`UPDATE drivers SET hostname = ?, version = ?, remote_ip = ?, telemetry = ?, online = 1,
-                    last_seen_at = unixepoch(), screen_id = ? WHERE id = ?`)
-            .run(hostname, version, remoteIp || null, telemetry, screen.id, id);
+        if (existing.screen_id !== screen.id) await event(id, 'screen_changed', { from: existing.screen_id, to: screen.id });
+        await db.run(`UPDATE drivers SET hostname = ?, version = ?, remote_ip = ?, telemetry = ?, online = TRUE,
+                      last_seen_at = unixepoch(), screen_id = ? WHERE id = ?`, hostname, version, remoteIp || null, telemetry, screen.id, id);
 
+        // The latest result for a command wins (a reboot can report "rebooting", then a failure).
         for (const r of Array.isArray(body.commandResults) ? body.commandResults.slice(0, 50) : []) {
-            if (Number.isInteger(r && r.id)) q.result.run(r.ok ? 1 : 0, String(r.message || '').slice(0, 500), r.id, id);
+            if (Number.isInteger(r && r.id)) {
+                await db.run(`UPDATE driver_commands SET completed_at = unixepoch(), ok = ?, message = ?
+                              WHERE id = ? AND driver_id = ?`, Boolean(r.ok), String(r.message || '').slice(0, 500), r.id, id);
+            }
         }
-        const commands = q.pending.all(id);
-        for (const c of commands) q.deliver.run(c.id);
-        return { driver: present(q.one.get(id)), commands, events };
+        const commands = (await db.run(`UPDATE driver_commands SET delivered_at = unixepoch()
+                                        WHERE driver_id = ? AND delivered_at IS NULL RETURNING id, type`, id)).rows
+            .sort((a, b) => a.id - b.id);
+        return { driver: await getOne(id), commands, events };
     });
 
     // Marks drivers offline when their heartbeats stop. Returns the ids that changed.
-    function sweepOffline(offlineAfterSeconds) {
-        const stale = db.prepare('SELECT id FROM drivers WHERE online = 1 AND last_seen_at < unixepoch() - ?')
-            .all(offlineAfterSeconds);
-        for (const { id } of stale) {
-            db.prepare('UPDATE drivers SET online = 0 WHERE id = ?').run(id);
-            q.event.run(id, 'offline', null);
-        }
+    async function sweepOffline(offlineAfterSeconds) {
+        const stale = (await db.run('UPDATE drivers SET online = FALSE WHERE online AND last_seen_at < unixepoch() - ? RETURNING id',
+            offlineAfterSeconds)).rows;
+        for (const { id } of stale) await event(id, 'offline', null);
         return stale.map((r) => r.id);
     }
 
-    function update(id, input) {
-        const d = q.get.get(id);
+    async function update(id, input) {
+        const d = await db.get('SELECT * FROM drivers WHERE id = ?', id);
         if (!d) return null;
         const name = input.name !== undefined ? String(input.name).trim().slice(0, 80) : d.name;
-        if (!name) throw Object.assign(new Error('Name is required'), { status: 400 });
+        if (!name) throw bad('Name is required');
         const locationId = input.locationId !== undefined ? (input.locationId ? Number(input.locationId) : null) : d.location_id;
         const notes = input.notes !== undefined ? String(input.notes).slice(0, 1000) : d.notes;
-        db.prepare('UPDATE drivers SET name = ?, location_id = ?, notes = ? WHERE id = ?').run(name, locationId, notes, id);
-        return present(q.one.get(id));
+        await db.run('UPDATE drivers SET name = ?, location_id = ?, notes = ? WHERE id = ?', name, locationId, notes, id);
+        return getOne(id);
     }
 
-    function queueCommand(id, type, by) {
-        if (!COMMANDS.includes(type)) throw Object.assign(new Error('Unknown command'), { status: 400 });
-        if (!q.get.get(id)) return null;
-        const r = db.prepare('INSERT INTO driver_commands (driver_id, type, created_by) VALUES (?, ?, ?)').run(id, type, by);
-        q.event.run(id, 'command', JSON.stringify({ type, by }));
-        return r.lastInsertRowid;
+    async function queueCommand(id, type, by) {
+        if (!COMMANDS.includes(type)) throw bad('Unknown command');
+        if (!await db.get('SELECT 1 FROM drivers WHERE id = ?', id)) return null;
+        const r = await db.run('INSERT INTO driver_commands (driver_id, type, created_by) VALUES (?, ?, ?) RETURNING id', id, type, by);
+        await event(id, 'command', { type, by });
+        return r.rows[0].id;
+    }
+
+    // Stores the picture a driver took of its display; only the newest is kept.
+    async function saveScreenshot(screen, driverId, commandId, mime, data) {
+        const type = String(mime || '').split(';')[0].trim().toLowerCase();
+        if (!IMAGE[type]) throw bad('Screenshots must be JPEG or PNG', 415);
+        if (!Buffer.isBuffer(data) || !data.length) throw bad('Empty screenshot');
+        if (data.length > MAX_SCREENSHOT) throw bad('Screenshot too large', 413);
+        if (!IMAGE[type](data)) throw bad('That is not a JPEG or PNG image', 415);
+        const d = ID_RE.test(String(driverId || '')) && await db.get('SELECT id, screen_id FROM drivers WHERE id = ?', driverId);
+        // The token must be the one for the screen this driver reports on.
+        if (!d || d.screen_id !== screen.id) throw bad('Unknown driver', 404);
+        await db.run(`INSERT INTO driver_screenshots (driver_id, command_id, mime, data, size) VALUES (?, ?, ?, ?, ?)
+                      ON CONFLICT (driver_id) DO UPDATE SET command_id = excluded.command_id, mime = excluded.mime,
+                        data = excluded.data, size = excluded.size, taken_at = unixepoch()`,
+        d.id, Number.isInteger(commandId) ? commandId : null, type, data, data.length);
+        await event(d.id, 'screenshot', { size: data.length });
+        return d.id;
     }
 
     return {
@@ -122,11 +136,14 @@ module.exports = function driverService(db) {
         sweepOffline,
         update,
         queueCommand,
-        get: (id) => present(q.one.get(id)),
-        list: () => q.list.all().map(present),
-        remove: (id) => db.prepare('DELETE FROM drivers WHERE id = ?').run(id).changes > 0,
-        events: (id, limit = 50) => db.prepare('SELECT at, type, details FROM driver_events WHERE driver_id = ? ORDER BY id DESC LIMIT ?').all(id, limit),
-        commands: (id, limit = 20) => db.prepare('SELECT * FROM driver_commands WHERE driver_id = ? ORDER BY id DESC LIMIT ?').all(id, limit),
+        saveScreenshot,
+        screenshot: (id) => db.get('SELECT mime, data, taken_at FROM driver_screenshots WHERE driver_id = ?', id),
+        get: getOne,
+        list: async () => (await db.all(`${ONE} ORDER BY l.name NULLS LAST, d.name`)).map(present),
+        remove: async (id) => (await db.run('DELETE FROM drivers WHERE id = ?', id)).changes > 0,
+        events: (id, limit = 50) => db.all('SELECT at, type, details FROM driver_events WHERE driver_id = ? ORDER BY id DESC LIMIT ?', id, limit),
+        commands: (id, limit = 20) => db.all('SELECT * FROM driver_commands WHERE driver_id = ? ORDER BY id DESC LIMIT ?', id, limit),
         COMMANDS,
+        MAX_SCREENSHOT,
     };
 };

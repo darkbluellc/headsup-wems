@@ -1,4 +1,6 @@
-import { html, useState, useEffect, api, act, useLoad, Modal, Field, Check, FormButtons, PageHead, ago, copy } from './ui.mjs';
+import { html, useState, useEffect, api, act, useLoad, Modal, Field, Check, FormButtons, PageHead, ago, copy, LogoUpload } from './ui.mjs';
+
+const THEMES = { auto: 'Automatic', light: 'Always light', dark: 'Always dark' };
 
 export function ScreensPage({ meta, socket }) {
     const canManage = meta.me.permissions.includes('screens.manage');
@@ -36,7 +38,8 @@ export function ScreensPage({ meta, socket }) {
                     <tr key=${s.id} class=${s.active ? '' : 'inactive'}>
                         <td><b>${s.name}</b></td>
                         <td>${s.locationName || '—'}</td>
-                        <td>${s.unitIds ? `${s.unitIds.length} units` : 'All units'}${s.showQr ? ' · QR' : ''}</td>
+                        <td>${s.unitIds ? `${s.unitIds.length} units` : 'All units'}${s.showQr ? ' · QR' : ''}
+                            <div class="muted" style="font-size:0.85rem">${THEMES[s.theme]} colors${s.logoMode === 'custom' ? ' · own logo' : s.logoMode === 'none' ? ' · no logo' : ''}</div></td>
                         <td>${!s.active ? html`<span class="pill">Turned off</span>`
                             : live[s.id] ? html`<span class="pill ok">Connected${live[s.id] > 1 ? ` ×${live[s.id]}` : ''}</span>`
                             : html`<span class="pill bad">Not connected</span> <span class="muted">last ${ago(s.lastConnectedAt)}</span>`}</td>
@@ -48,15 +51,18 @@ export function ScreensPage({ meta, socket }) {
                             <button class="small danger" onClick=${() => remove(s)}>Delete</button>`}</td>
                     </tr>`)}</tbody>
             </table></div>` : html`<div class="empty-state">No screens yet. Add one to get a URL for a station TV.</div>`}
-        ${modal && modal.type === 'edit' && html`<${ScreenModal} screen=${modal.screen} cat=${cat} close=${() => setModal(null)} done=${done} />`}
+        ${modal && modal.type === 'edit' && html`<${ScreenModal} screen=${modal.screen} cat=${cat} meta=${meta} close=${() => setModal(null)} done=${done} />`}
         ${modal && modal.type === 'setup' && html`<${SetupModal} screen=${modal.screen} meta=${meta} close=${() => setModal(null)} />`}`;
 }
 
-function ScreenModal({ screen, cat, close, done }) {
+function ScreenModal({ screen, cat, meta, close, done }) {
+    const [logos, setLogos] = useState(cat.logos);
     const [f, setF] = useState({
         name: screen ? screen.name : '',
         locationId: screen ? screen.locationId || '' : '',
-        theme: screen ? screen.theme : 'light',
+        theme: screen ? screen.theme : 'auto',
+        // 'default' (the agency logo), 'none', or the id of a logo for this screen only
+        logo: !screen || screen.logoMode === 'default' ? 'default' : screen.logoMode === 'none' ? 'none' : String(screen.logoId),
         showQr: screen ? screen.showQr : true,
         showWeather: screen ? screen.showWeather : true,
         showAnnouncements: screen ? screen.showAnnouncements : true,
@@ -68,7 +74,13 @@ function ScreenModal({ screen, cat, close, done }) {
     const toggleUnit = (id) => set('unitIds', f.unitIds.includes(id) ? f.unitIds.filter((x) => x !== id) : [...f.unitIds, id]);
     const save = (e) => {
         e.preventDefault();
-        const body = { ...f, unitIds: f.allUnits ? [] : f.unitIds };
+        const { logo, ...rest } = f;
+        const body = {
+            ...rest,
+            unitIds: f.allUnits ? [] : f.unitIds,
+            logoMode: logo === 'default' || logo === 'none' ? logo : 'custom',
+            logoId: logo === 'default' || logo === 'none' ? null : Number(logo),
+        };
         act(async () => {
             const saved = screen ? await api('PATCH', `/api/admin/screens/${screen.id}`, body) : await api('POST', '/api/admin/screens', body);
             done(screen ? null : saved);
@@ -80,8 +92,8 @@ function ScreenModal({ screen, cat, close, done }) {
                 <${Field} label="Name" hint="For example: Main Street day room.">
                     <input value=${f.name} onInput=${(e) => set('name', e.target.value)} required maxlength="80" autofocus />
                 <//>
-                <div class="row">
-                    <div class="grow"><${Field} label="Location" hint="Shown next to the organization name.">
+                <div class="row" style="align-items:flex-start">
+                    <div class="grow"><${Field} label="Location" hint="Shown next to the organization name. The screen also gets this station's notes.">
                         <select value=${String(f.locationId)} onChange=${(e) => set('locationId', e.target.value)}>
                             <option value="">None</option>
                             ${cat.locations.map((l) => html`<option value=${String(l.id)} key=${l.id}>${l.name}</option>`)}
@@ -89,10 +101,25 @@ function ScreenModal({ screen, cat, close, done }) {
                     <//></div>
                     <div class="grow"><${Field} label="Colors">
                         <select value=${f.theme} onChange=${(e) => set('theme', e.target.value)}>
-                            <option value="light">Light</option>
-                            <option value="dark">Dark</option>
+                            <option value="auto">Automatic (dark at night)</option>
+                            <option value="light">Always light</option>
+                            <option value="dark">Always dark</option>
                         </select>
                     <//></div>
+                </div>
+                ${f.theme === 'auto' && html`<p class="hint" style="margin:-0.5rem 0 0.85rem">Goes dark ${meta.darkMode.beforeSunsetMinutes} minutes before sunset
+                    and light again ${meta.darkMode.afterSunriseMinutes} minutes after sunrise, worked out for the weather location in Settings.</p>`}
+                <${Field} label="Logo in the header">
+                    <select value=${f.logo} onChange=${(e) => set('logo', e.target.value)}>
+                        <option value="default">The agency logo (set in Settings)</option>
+                        <option value="none">No logo</option>
+                        ${logos.map((l) => html`<option value=${String(l.id)} key=${l.id}>This screen only: ${l.name}</option>`)}
+                    </select>
+                <//>
+                <div class="row" style="margin:-0.4rem 0 0.85rem">
+                    <${LogoUpload} label="Upload a logo for this screen" onDone=${(l) => { setLogos([...logos, l]); set('logo', String(l.id)); }} />
+                    ${f.logo !== 'default' && f.logo !== 'none' && logos.find((l) => String(l.id) === f.logo)
+                        && html`<span class="logo-thumb"><img src=${logos.find((l) => String(l.id) === f.logo).url} alt="" /></span>`}
                 </div>
                 <div class="field perm-list">
                     <${Check} label="Show the QR code for editing" checked=${f.showQr} onChange=${(v) => set('showQr', v)} />

@@ -1,14 +1,31 @@
+# The app expects a PostgreSQL database at DATABASE_URL (set it in .env).
+#
+#   docker compose up -d                     use a Postgres server you already run
+#   docker compose --profile with-db up -d   also start the bundled Postgres below; then set
+#                                            DATABASE_URL=postgres://headsup:<POSTGRES_PASSWORD>@db:5432/headsup
 services:
   headsup:
     build: .
     restart: unless-stopped
     env_file: .env
-    environment:
-      DATA_DIR: /data
     ports:
       - "8080:8080"
+
+  db:
+    profiles: ["with-db"]
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: headsup
+      POSTGRES_DB: headsup
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
     volumes:
-      - headsup-data:/data
+      - headsup-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U headsup -d headsup"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
 volumes:
-  headsup-data:
+  headsup-db:

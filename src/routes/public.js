@@ -1,43 +1,52 @@
 'use strict';
 
+const express = require('express');
 const time = require('../time');
 
 // Routes for screens, QR/board editors and Pi drivers.
 module.exports = function publicRoutes(app, ctx) {
-    const { board, screens, drivers, audit, settings, auth, realtime, weather, today, config } = ctx;
+    const { db, board, screens, drivers, audit, settings, auth, realtime, weather, logos, sun, sessions, today, config } = ctx;
+
+    const screenFromBearer = async (req) => {
+        const m = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '');
+        const screen = m && await screens.byToken(m[1]);
+        return screen && screen.active ? screen : null;
+    };
 
     // ---------- screens ----------
-    app.get('/api/screen/:token/board', (req, res) => {
-        const screen = screens.byToken(req.params.token);
+    app.get('/api/screen/:token/board', async (req, res) => {
+        const screen = await screens.byToken(req.params.token);
         if (!screen || !screen.active) return res.status(404).json({ error: 'Screen not found' });
-        const s = screens.getWithLocation(screen.id);
-        const date = today();
+        const s = await screens.getWithLocation(screen.id);
+        const now = Date.now();
         res.json({
             screen: {
                 id: s.id,
                 name: s.name,
                 locationName: s.location_name,
+                // 'light' or 'dark' is forced; 'auto' follows the dark schedule below.
                 theme: s.theme,
-                showQr: Boolean(s.show_qr),
-                showWeather: Boolean(s.show_weather),
-                showAnnouncements: Boolean(s.show_announcements),
+                dark: sun.schedule(now),
+                logoUrl: await logos.forScreen(s),
+                showQr: s.show_qr,
+                showWeather: s.show_weather,
+                showAnnouncements: s.show_announcements,
             },
             org: { name: settings.get('org_name'), announcementsTitle: settings.get('announcements_title') },
-            board: board.getBoard(date, { unitIds: screens.unitIds(s) }),
+            board: await board.getLiveBoard({ unitIds: screens.unitIds(s), locationId: s.location_id, now }),
             weather: s.show_weather ? weather.current() : null,
-            serverTime: Date.now(),
+            serverTime: now,
         });
     });
 
     // ---------- drivers ----------
-    app.post('/api/driver/heartbeat', (req, res) => {
-        const m = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '');
-        const screen = m && screens.byToken(m[1]);
-        if (!screen || !screen.active) return res.status(401).json({ error: 'Invalid screen token' });
-        const result = drivers.heartbeat(screen, req.body || {}, req.ip);
+    app.post('/api/driver/heartbeat', async (req, res) => {
+        const screen = await screenFromBearer(req);
+        if (!screen) return res.status(401).json({ error: 'Invalid screen token' });
+        const result = await drivers.heartbeat(screen, req.body || {}, req.ip);
         realtime.driversChanged(result.driver.id);
         if (result.events.includes('registered')) {
-            audit.log(req, 'driver.registered', `driver:${result.driver.id}`, { screenId: screen.id, name: result.driver.name });
+            await audit.log(req, 'driver.registered', `driver:${result.driver.id}`, { screenId: screen.id, name: result.driver.name });
         }
         res.json({
             ok: true,
@@ -47,18 +56,36 @@ module.exports = function publicRoutes(app, ctx) {
         });
     });
 
+    // A driver sends the picture of its display here after a "screenshot" command: the raw
+    // image as the request body.
+    app.post('/api/driver/screenshot',
+        express.raw({ type: () => true, limit: drivers.MAX_SCREENSHOT }),
+        async (req, res) => {
+            const screen = await screenFromBearer(req);
+            if (!screen) return res.status(401).json({ error: 'Invalid screen token' });
+            const commandId = Number(req.headers['x-command-id']);
+            const id = await drivers.saveScreenshot(screen, req.headers['x-driver-id'], commandId, req.headers['content-type'],
+                Buffer.isBuffer(req.body) ? req.body : null);
+            realtime.driversChanged(id);
+            res.json({ ok: true });
+        });
+
     // ---------- editors (QR sessions and signed-in users) ----------
-    function editWindow(principal) {
+    // The dates someone may edit: any date with the right permission; otherwise from the
+    // earliest day still on the board through the next few days.
+    async function editWindow(principal) {
         if (principal.permissions.has('board.edit_any_date')) return null;
-        const from = today();
-        return { from, to: time.addDays(from, Number(settings.get('qr_edit_days_ahead')) || 0) };
+        const from = await board.earliestLiveDate(principal.unitScope);
+        return { from, to: time.addDays(today(), Number(settings.get('qr_edit_days_ahead')) || 0) };
     }
 
-    function checkDate(req, res, next) {
+    async function checkDate(req, res, next) {
         const { date } = req.params;
         if (!time.isDate(date)) return res.status(400).json({ error: 'Bad date' });
-        const w = editWindow(req.principal);
-        if (w && (date < w.from || date > w.to)) return res.status(403).json({ error: 'You can only edit today\'s board here' });
+        const w = await editWindow(req.principal);
+        if (w && (date < w.from || date > w.to)) {
+            return res.status(403).json({ error: 'That date is outside the days you can edit here' });
+        }
         next();
     }
 
@@ -78,7 +105,7 @@ module.exports = function publicRoutes(app, ctx) {
 
     const canEdit = auth.requirePerm('board.edit');
 
-    app.get('/api/session', (req, res) => {
+    app.get('/api/session', async (req, res) => {
         const p = req.principal;
         if (!p) return res.status(401).json({ error: 'Not signed in' });
         res.json({
@@ -89,65 +116,67 @@ module.exports = function publicRoutes(app, ctx) {
             permissions: [...p.permissions],
             unitScope: p.unitScope,
             today: today(),
-            editWindow: editWindow(p),
+            editWindow: await editWindow(p),
             orgName: settings.get('org_name'),
             serverTime: Date.now(),
         });
     });
 
-    app.post('/api/session/name', canEdit, (req, res) => {
+    // QR editors say who they are once; the name is kept on their phone for next time.
+    app.post('/api/session/name', canEdit, async (req, res) => {
         if (req.principal.kind !== 'qr') return res.status(400).json({ error: 'Only for QR sessions' });
-        const name = String((req.body && req.body.name) || '').replace(/\s+/g, ' ').trim().slice(0, 60);
-        if (name.length < 2) return res.status(400).json({ error: 'Enter your name' });
-        ctx.sessions.setData(req.principal.session, { ...req.principal.session.data, name });
+        const name = sessions.cleanEditorName(req.body && req.body.name);
+        if (!name) return res.status(400).json({ error: 'Enter your name' });
+        await sessions.setData(req.principal.session, { ...req.principal.session.data, name });
+        sessions.rememberName(res, name);
         req.principal.name = name;
-        audit.log(req, 'qr.identify', `screen:${req.principal.screenId}`, { name });
+        await audit.log(req, 'qr.identify', `screen:${req.principal.screenId}`, { name });
         res.json({ ok: true, name });
     });
 
-    app.get('/api/editor/meta', canEdit, (req, res) => {
+    app.get('/api/editor/meta', canEdit, async (req, res) => {
         res.json({
-            vehicles: ctx.db.prepare('SELECT id, number, description FROM vehicles WHERE active = 1 ORDER BY number').all(),
-            people: board.roster(),
+            vehicles: await db.all('SELECT id, number, description FROM vehicles WHERE active ORDER BY number'),
+            people: await board.roster(),
         });
     });
 
-    app.get('/api/board/:date', canEdit, checkDate, (req, res) => {
-        res.json(board.getBoard(req.params.date, { unitIds: req.principal.unitScope }));
+    app.get('/api/board/:date', canEdit, checkDate, async (req, res) => {
+        res.json(await board.getBoard(req.params.date, { unitIds: req.principal.unitScope }));
     });
 
     const mutate = [canEdit, requireName, checkDate, checkUnit];
-    const done = (req, res, action, details) => {
-        audit.log(req, action, `unit:${req.unitId}@${req.params.date}`, details);
+    const done = async (req, res, action, details) => {
+        await audit.log(req, action, `unit:${req.unitId}@${req.params.date}`, details);
         realtime.boardChanged(req.params.date);
         res.json({ ok: true });
     };
 
-    app.patch('/api/board/:date/units/:unitId', ...mutate, (req, res) => {
-        const r = board.updateUnitDay(req.params.date, req.unitId, req.body || {});
-        done(req, res, 'board.unit_update', r);
+    app.patch('/api/board/:date/units/:unitId', ...mutate, async (req, res) => {
+        const r = await board.updateUnitDay(req.params.date, req.unitId, req.body || {});
+        await done(req, res, 'board.unit_update', r);
     });
 
-    app.post('/api/board/:date/units/:unitId/slots', ...mutate, (req, res) => {
-        const r = board.addSlot(req.params.date, req.unitId, req.body || {});
-        done(req, res, 'board.slot_add', r);
+    app.post('/api/board/:date/units/:unitId/slots', ...mutate, async (req, res) => {
+        const r = await board.addSlot(req.params.date, req.unitId, req.body || {});
+        await done(req, res, 'board.slot_add', r);
     });
 
-    app.patch('/api/board/:date/units/:unitId/slots/:key', ...mutate, (req, res) => {
+    app.patch('/api/board/:date/units/:unitId/slots/:key', ...mutate, async (req, res) => {
         const body = req.body || {};
         const patch = {};
         for (const k of ['start', 'end', 'person']) if (k in body) patch[k] = body[k];
-        const r = board.updateSlot(req.params.date, req.unitId, req.params.key, patch);
-        done(req, res, 'board.slot_update', r);
+        const r = await board.updateSlot(req.params.date, req.unitId, req.params.key, patch);
+        await done(req, res, 'board.slot_update', r);
     });
 
-    app.delete('/api/board/:date/units/:unitId/slots/:key', ...mutate, (req, res) => {
-        const r = board.removeSlot(req.params.date, req.unitId, req.params.key);
-        done(req, res, 'board.slot_remove', r);
+    app.delete('/api/board/:date/units/:unitId/slots/:key', ...mutate, async (req, res) => {
+        const r = await board.removeSlot(req.params.date, req.unitId, req.params.key);
+        await done(req, res, 'board.slot_remove', r);
     });
 
-    app.post('/api/board/:date/units/:unitId/reset', ...mutate, auth.requirePerm('board.reset'), (req, res) => {
-        board.resetUnitDay(req.params.date, req.unitId);
-        done(req, res, 'board.unit_reset', null);
+    app.post('/api/board/:date/units/:unitId/reset', ...mutate, auth.requirePerm('board.reset'), async (req, res) => {
+        await board.resetUnitDay(req.params.date, req.unitId);
+        await done(req, res, 'board.unit_reset', null);
     });
 };

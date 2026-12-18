@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Removes the HeadsUp WEMS display driver installed by install.sh.
-# Chromium and unclutter stay installed; autologin / screen-blanking settings are left as they are.
+# Chromium, unclutter, grim and scrot stay installed; autologin / screen-blanking settings are left as they are.
 #
 #   sudo /opt/headsup-driver/uninstall.sh [--keep-state] [--user USER]
 set -euo pipefail
@@ -96,7 +96,7 @@ say "removed $INSTALL_DIR"
 
 cat <<'EOF'
 
-Done. Left in place: chromium, unclutter, desktop autologin, the raspi-config
+Done. Left in place: chromium, unclutter, grim, scrot, desktop autologin, the raspi-config
 screen-blanking setting and the wayfire [idle] timeouts. Reboot to return to the
 normal desktop.
 EOF

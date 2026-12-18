@@ -6,30 +6,30 @@ const { expand, QR_PERMISSIONS } = require('./permissions');
 //   { kind: 'user', userId, name, permissions: Set, unitScope: null, expiresAt }
 //   { kind: 'qr', screenId, name, permissions: Set, unitScope: [ids] | null, expiresAt }
 module.exports = function authMiddleware({ sessions, users, screens }) {
-    function principalFor(session) {
+    async function principalFor(session) {
         if (!session) return null;
         if (session.kind === 'user') {
-            const user = users.get(session.user_id);
+            const user = await users.get(session.user_id);
             if (!user || !user.active) return null;
             return {
                 kind: 'user',
                 userId: user.id,
                 name: user.display_name || user.username || 'User',
                 provider: user.provider,
-                permissions: users.permissionsFor(user.id),
+                permissions: await users.permissionsFor(user.id),
                 unitScope: null,
                 expiresAt: session.expires_at,
                 session,
             };
         }
         if (session.kind === 'qr') {
-            const screen = screens.get(session.screen_id);
+            const screen = await screens.get(session.screen_id);
             if (!screen || !screen.active) return null;
             return {
                 kind: 'qr',
                 screenId: screen.id,
                 screenName: screen.name,
-                name: session.data.name || null,
+                name: (session.data && session.data.name) || null,
                 permissions: expand(QR_PERMISSIONS),
                 unitScope: screens.unitIds(screen),
                 expiresAt: session.expires_at,
@@ -39,8 +39,8 @@ module.exports = function authMiddleware({ sessions, users, screens }) {
         return null;
     }
 
-    function load(req, res, next) {
-        req.principal = principalFor(sessions.fromRequest(req));
+    async function load(req, res, next) {
+        req.principal = await principalFor(await sessions.fromRequest(req));
         next();
     }
 

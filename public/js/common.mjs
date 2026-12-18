@@ -7,13 +7,34 @@ export const minutes = (t) => {
     return h * 60 + m;
 };
 
-// '06:00' -> '6:00a', '14:30' -> '2:30p'
-export function fmtTime(t) {
-    const [h, m] = t.split(':').map(Number);
-    return `${h % 12 || 12}:${String(m).padStart(2, '0')}${h < 12 ? 'a' : 'p'}`;
+// Times are shown as stored: 24-hour 'HH:MM'.
+export const fmtRange = (start, end) => `${start}-${end}`;
+
+const two = (n) => String(n).padStart(2, '0');
+
+// Date and time of an instant (ms, or seconds when `seconds` is true), 24-hour.
+export function fmtDateTime(value, { seconds = false } = {}) {
+    if (!value) return '—';
+    const d = new Date(seconds ? value * 1000 : value);
+    return `${d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })} ${two(d.getHours())}:${two(d.getMinutes())}`;
 }
 
-export const fmtRange = (start, end) => `${fmtTime(start)}-${fmtTime(end)}`;
+// Turns what someone typed into 'HH:MM', or null: accepts 7, 07, 700, 0700, 7:00, 07:00, 19.30.
+export function parseTime(text) {
+    const t = String(text ?? '').trim();
+    let m = /^(\d{1,2})[:.h](\d{2})$/.exec(t);
+    if (!m) {
+        m = /^(\d{1,2})$/.exec(t);
+        if (m) m = [t, m[1], '00'];
+        else {
+            m = /^(\d{1,2})(\d{2})$/.exec(t);
+        }
+    }
+    if (!m) return null;
+    const h = Number(m[1]);
+    const min = Number(m[2]);
+    return h <= 23 && min <= 59 ? `${two(h)}:${two(min)}` : null;
+}
 
 export function parseDate(s) {
     const [y, m, d] = s.split('-').map(Number);
@@ -32,32 +53,20 @@ export function addDays(s, n) {
 
 export const longDate = (s) => parseDate(s).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
 
-// Slots that share the same start and end are shown together as one crew, in board order.
+// Slots that share the same shift are shown together as one crew, in board order. A shift
+// carried over from yesterday and a feed's named group are crews of their own.
 export function groupSlots(slots) {
     const groups = [];
     const byKey = new Map();
     for (const s of slots) {
-        const k = `${s.start}-${s.end}`;
+        const k = `${s.start}-${s.end}|${s.carry ? 'c' : ''}|${s.label || ''}`;
         if (!byKey.has(k)) {
-            byKey.set(k, { start: s.start, end: s.end, slots: [] });
+            byKey.set(k, { start: s.start, end: s.end, startAt: s.startAt, endAt: s.endAt, carry: Boolean(s.carry), label: s.label || null, slots: [] });
             groups.push(byKey.get(k));
         }
         byKey.get(k).slots.push(s);
     }
     return groups;
-}
-
-// When a shift on board date `date` really starts and ends. Times before the rollover
-// belong to the next calendar day; an end at or before the start runs past midnight.
-export function shiftWindow(date, start, end, rollover) {
-    const base = parseDate(date);
-    const at = (mins, dayOffset) => new Date(base.getFullYear(), base.getMonth(), base.getDate() + dayOffset, 0, mins);
-    const s = minutes(start);
-    const e = minutes(end);
-    const startDay = s < minutes(rollover) ? 1 : 0;
-    const from = at(s, startDay);
-    const to = at(e, startDay + (e <= s ? 1 : 0));
-    return { from, to };
 }
 
 export async function api(method, url, body) {

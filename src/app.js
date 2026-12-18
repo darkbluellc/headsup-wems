@@ -13,6 +13,9 @@ const boardService = require('./services/board');
 const screenService = require('./services/screens');
 const driverService = require('./services/drivers');
 const auditService = require('./services/audit');
+const feedService = require('./services/feeds');
+const logoService = require('./services/logos');
+const sunService = require('./services/sun');
 const weatherService = require('./services/weather');
 const sessionStore = require('./auth/sessions');
 const userService = require('./auth/users');
@@ -25,13 +28,23 @@ const adminRoutes = require('./routes/admin');
 const ROOT = path.join(__dirname, '..');
 const PUBLIC = path.join(ROOT, 'public');
 
-function createApp(config, { dbFile, startBackground = true } = {}) {
-    const db = dbLib.open(dbFile || path.join(config.dataDir, 'headsup.db'));
+// `db` lets the tests pass in their own database; otherwise DATABASE_URL is used.
+async function createApp(config, { db: givenDb, startBackground = true, fetchImpl } = {}) {
+    const db = givenDb || await dbLib.open(config.databaseUrl);
     const buildId = crypto.randomBytes(6).toString('hex');
 
-    const settings = settingsService(db);
-    const board = boardService(db, settings);
+    let realtime = null;
+    const settings = await settingsService(db);
+    const feeds = feedService(db, {
+        pollSeconds: config.feedPollSeconds,
+        userAgent: config.weatherUserAgent,
+        fetchImpl,
+        onChange: () => realtime && realtime.boardChanged(null),
+    });
+    const board = boardService(db, settings, feeds);
     const screens = screenService(db);
+    const logos = logoService(db, settings);
+    const sun = sunService(settings, config.darkMode);
     const drivers = driverService(db);
     const audit = auditService(db);
     const sessions = sessionStore(db, config);
@@ -55,11 +68,11 @@ function createApp(config, { dbFile, startBackground = true } = {}) {
     }
     const baseUrl = (req) => baseUrlFrom(req.headers, req.secure);
 
-    const realtime = realtimeLib(io, { screens, sessions, auth, qr, baseUrlFrom, buildId });
+    realtime = realtimeLib(io, { screens, sessions, auth, qr, baseUrlFrom, buildId });
     const weather = weatherService(settings, { userAgent: config.weatherUserAgent, onChange: realtime.weatherChanged });
 
     const today = () => time.boardDate(new Date(), settings.get('board_rollover'));
-    const ctx = { config, db, settings, board, screens, drivers, audit, sessions, users, auth, qr, oidc, realtime, weather, today, baseUrl };
+    const ctx = { config, db, settings, board, screens, drivers, audit, sessions, users, auth, qr, oidc, realtime, weather, feeds, logos, sun, today, baseUrl };
 
     // ---- common middleware ----
     app.use((req, res, next) => {
@@ -96,16 +109,33 @@ function createApp(config, { dbFile, startBackground = true } = {}) {
 
     // ---- pages ----
     app.get('/', (req, res) => res.redirect(req.principal && req.principal.kind === 'qr' ? '/edit' : '/admin'));
-    app.get('/healthz', (req, res) => res.json({ ok: true }));
+    app.get('/healthz', async (req, res) => {
+        await db.get('SELECT 1');
+        res.json({ ok: true });
+    });
 
-    app.get('/s/:token', (req, res) => {
-        const screen = screens.byToken(req.params.token);
+    // Logos are not secret, and their URL changes when the file does, so they cache hard.
+    app.get('/logo/:id', async (req, res) => {
+        const logo = /^\d+$/.test(req.params.id) ? await logos.file(Number(req.params.id)) : null;
+        if (!logo) return res.sendStatus(404);
+        res.set({
+            'Content-Type': logo.mime,
+            'Cache-Control': req.query.v === logo.etag ? 'public, max-age=31536000, immutable' : 'no-cache',
+            ETag: `"${logo.etag}"`,
+            // An SVG opened on its own must not be able to run script on this origin.
+            'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+        });
+        res.send(logo.data);
+    });
+
+    app.get('/s/:token', async (req, res) => {
+        const screen = await screens.byToken(req.params.token);
         if (!screen || !screen.active) return res.status(404).sendFile(path.join(PUBLIC, 'not-found.html'));
         page('screen.html')(req, res);
     });
 
-    app.get('/e/:token', (req, res) => {
-        const screen = qr.verify(req.params.token, screens.get);
+    app.get('/e/:token', async (req, res) => {
+        const screen = await qr.verify(req.params.token, screens.get);
         res.set('Cache-Control', 'no-store');
         if (!screen) return res.status(410).sendFile(path.join(PUBLIC, 'expired.html'));
         // A signed-in user who can already edit keeps their own session (and their name in
@@ -113,15 +143,17 @@ function createApp(config, { dbFile, startBackground = true } = {}) {
         if (req.principal && req.principal.kind === 'user' && req.principal.permissions.has('board.edit')) {
             return res.redirect('/admin#board');
         }
-        // Keep the name an editor already gave if they re-scan.
-        const prev = req.principal && req.principal.kind === 'qr' ? req.principal.name : null;
+        // The name this phone gave before (kept in a long-lived cookie), so people are only
+        // asked once per device.
+        const prev = (req.principal && req.principal.kind === 'qr' && req.principal.name) || sessions.rememberedName(req);
         const ttl = config.qr.sessionMinutes * 60000;
-        if (req.principal && req.principal.session) sessions.destroy(req.principal.session);
-        const { token, expiresAt } = sessions.create({
+        if (req.principal && req.principal.session) await sessions.destroy(req.principal.session);
+        if (prev) sessions.rememberName(res, prev); // push the cookie's expiry out again
+        const { token, expiresAt } = await sessions.create({
             kind: 'qr', screenId: screen.id, data: { name: prev }, ttlMs: ttl, ip: req.ip, userAgent: req.headers['user-agent'],
         });
         sessions.setCookie(res, token, expiresAt);
-        audit.log({ principal: { kind: 'qr', screenId: screen.id, screenName: screen.name, name: prev }, ip: req.ip },
+        await audit.log({ principal: { kind: 'qr', screenId: screen.id, screenName: screen.name, name: prev }, ip: req.ip },
             'qr.scan', `screen:${screen.id}`);
         res.redirect('/edit');
     });
@@ -141,7 +173,7 @@ function createApp(config, { dbFile, startBackground = true } = {}) {
 
     // ---- sign-in ----
     const attempts = new Map();
-    app.post('/auth/password', (req, res) => {
+    app.post('/auth/password', async (req, res) => {
         if (!config.adminPassword) return res.status(404).json({ error: 'Password sign-in is turned off' });
         const key = req.ip;
         const now = Date.now();
@@ -153,30 +185,30 @@ function createApp(config, { dbFile, startBackground = true } = {}) {
         if (!crypto.timingSafeEqual(given, want)) {
             a.n++;
             attempts.set(key, a);
-            audit.log({ ip: req.ip }, 'auth.password_failed', null);
+            await audit.log({ ip: req.ip }, 'auth.password_failed', null);
             return res.status(401).json({ error: 'Wrong password' });
         }
         attempts.delete(key);
-        const user = users.byIdentity('local', 'admin');
+        const user = await users.byIdentity('local', 'admin');
         if (!user || !user.active) return res.status(403).json({ error: 'The local admin account is disabled' });
-        createUserSession(req, res, user);
+        await createUserSession(req, res, user);
         res.json({ ok: true });
     });
 
-    function createUserSession(req, res, user) {
-        if (req.principal && req.principal.session) sessions.destroy(req.principal.session);
-        const { token, expiresAt } = sessions.create({
+    async function createUserSession(req, res, user) {
+        if (req.principal && req.principal.session) await sessions.destroy(req.principal.session);
+        const { token, expiresAt } = await sessions.create({
             kind: 'user', userId: user.id, ttlMs: config.adminSessionHours * 3600000, ip: req.ip, userAgent: req.headers['user-agent'],
         });
         sessions.setCookie(res, token, expiresAt);
-        users.recordLogin(user.id);
-        audit.log({ principal: { kind: 'user', userId: user.id, name: user.display_name }, ip: req.ip }, 'auth.login', `user:${user.id}`,
+        await users.recordLogin(user.id);
+        await audit.log({ principal: { kind: 'user', userId: user.id, name: user.display_name }, ip: req.ip }, 'auth.login', `user:${user.id}`,
             { provider: user.provider });
     }
     ctx.createUserSession = createUserSession;
 
-    app.post('/auth/logout', (req, res) => {
-        if (req.principal && req.principal.session) sessions.destroy(req.principal.session);
+    app.post('/auth/logout', async (req, res) => {
+        if (req.principal && req.principal.session) await sessions.destroy(req.principal.session);
         sessions.clearCookie(res);
         res.json({ ok: true });
     });
@@ -200,10 +232,12 @@ function createApp(config, { dbFile, startBackground = true } = {}) {
     app.use((err, req, res, next) => {
         let status = err.status || err.statusCode || 500;
         let message = err.message;
-        if (err.code && String(err.code).startsWith('SQLITE_CONSTRAINT')) {
+        // PostgreSQL: 23505 = unique violation, 23503 = foreign key violation.
+        if (err.code === '23505' || err.code === '23503') {
             status = 409;
-            message = err.code === 'SQLITE_CONSTRAINT_UNIQUE' ? 'That name is already in use' : 'That conflicts with existing data';
+            message = err.code === '23505' ? 'That name is already in use' : 'That refers to something that does not exist or is still in use';
         }
+        if (err.type === 'entity.too.large') message = 'That file is too large';
         if (status >= 500) {
             console.error(err);
             message = 'Something went wrong';
@@ -214,29 +248,32 @@ function createApp(config, { dbFile, startBackground = true } = {}) {
     // ---- background jobs ----
     const timers = [];
     if (startBackground) {
+        const job = (name, ms, fn) => timers.push(setInterval(() => fn().catch((e) => console.error(`[${name}]`, e.message)), ms));
         weather.start();
-        timers.push(setInterval(() => sessions.cleanup(), 10 * 60000));
-        timers.push(setInterval(() => {
-            for (const id of drivers.sweepOffline(config.drivers.offlineAfterSeconds)) realtime.driversChanged(id);
-        }, 15000));
-        // Tell screens when the board date rolls over.
-        let lastDay = today();
-        timers.push(setInterval(() => {
-            const d = today();
-            if (d !== lastDay) {
-                lastDay = d;
+        feeds.start();
+        job('sessions', 10 * 60000, () => sessions.cleanup());
+        job('drivers', 15000, async () => {
+            for (const id of await drivers.sweepOffline(config.drivers.offlineAfterSeconds)) realtime.driversChanged(id);
+        });
+        // Tell screens when any unit's board day rolls over.
+        let lastDays = await board.liveSignature();
+        job('rollover', 20000, async () => {
+            const days = await board.liveSignature();
+            if (days !== lastDays) {
+                lastDays = days;
                 realtime.boardChanged(null);
             }
-        }, 20000));
+        });
         timers.forEach((t) => t.unref());
     }
 
-    function close() {
+    async function close() {
         timers.forEach(clearInterval);
         weather.stop();
+        feeds.stop();
         realtime.stop();
         io.close();
-        db.close();
+        await db.close();
     }
 
     return { app, server, io, ctx, close };

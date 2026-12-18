@@ -1,7 +1,5 @@
 'use strict';
 
-const path = require('path');
-
 function bool(v, def = false) {
     if (v === undefined || v === '') return def;
     return ['1', 'true', 'yes', 'on'].includes(String(v).toLowerCase());
@@ -19,7 +17,8 @@ const config = {
     // Public base URL that phones and Pis use to reach the server. Used in QR codes and
     // screen URLs. If unset, it is derived from each request's Host header.
     publicUrl: (env.PUBLIC_URL || '').replace(/\/+$/, ''),
-    dataDir: path.resolve(env.DATA_DIR || path.join(__dirname, '..', 'data')),
+    // PostgreSQL connection string, e.g. postgres://user:password@host:5432/headsup
+    databaseUrl: env.DATABASE_URL || '',
     // Set when running behind a reverse proxy (nginx, Caddy, Traefik) so req.ip and
     // req.protocol come from X-Forwarded-* headers.
     trustProxy: env.TRUST_PROXY === undefined ? false : (/^\d+$/.test(env.TRUST_PROXY) ? int(env.TRUST_PROXY) : env.TRUST_PROXY),
@@ -38,6 +37,16 @@ const config = {
         heartbeatSeconds: int(env.DRIVER_HEARTBEAT_SECONDS, 30),
         offlineAfterSeconds: int(env.DRIVER_OFFLINE_AFTER_SECONDS, 95),
     },
+
+    // Screens on the automatic theme go dark this long before sunset and light again this
+    // long after sunrise (sun times come from the weather location in Settings).
+    darkMode: {
+        beforeSunsetMinutes: int(env.DARK_BEFORE_SUNSET_MINUTES, 15),
+        afterSunriseMinutes: int(env.DARK_AFTER_SUNRISE_MINUTES, 15),
+    },
+
+    // How often units fed from an external schedule (e.g. Medical Director) are refreshed.
+    feedPollSeconds: Math.max(30, int(env.FEED_POLL_SECONDS, 300)),
 
     // Keycloak / OIDC. Not implemented yet; see src/auth/oidc.js.
     oidc: {

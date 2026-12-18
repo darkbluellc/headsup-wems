@@ -33,6 +33,14 @@ table.list tr.inactive td { color: var(--muted); }
 .week b { display: block; margin-bottom: 0.15rem; }
 
 .perm-list { display: grid; gap: 0.35rem; }
+.subform { border-left: 3px solid var(--line); padding: 0.2rem 0 0.2rem 0.9rem; margin: 0.6rem 0 0.9rem; }
+.logo-row { display: flex; align-items: center; gap: 0.6rem; padding: 0.45rem 0; border-top: 1px solid #eef0f3; }
+/* Logos sit on the board's dark header, so preview them on the same color. */
+.logo-thumb { background: #333; border-radius: 6px; padding: 0.25rem 0.45rem; display: inline-flex; align-items: center; flex: none; }
+.logo-thumb img { height: 1.9rem; width: auto; min-width: 1.9rem; max-width: 6rem; object-fit: contain; display: block; }
+.btn.disabled { opacity: 0.5; pointer-events: none; }
+label.btn { margin: 0; cursor: pointer; }
+img.screenshot { display: block; width: 100%; border: 1px solid var(--line); border-radius: 8px; background: #111; }
 .unit-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 0.3rem; margin-top: 0.4rem; }
 code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85em; }
 .codebox { background: #f6f7f9; border: 1px solid var(--line); border-radius: 8px; padding: 0.6rem; overflow-wrap: anywhere; user-select: all; }

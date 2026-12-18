@@ -18,7 +18,7 @@ module.exports = function realtime(io, { screens, sessions, auth, qr, baseUrlFro
     }
 
     async function sendQr(socket) {
-        const screen = screens.get(socket.data.screenId);
+        const screen = await screens.get(socket.data.screenId);
         if (!screen || !screen.active) return;
         if (!screen.show_qr) return socket.emit('qr', null);
         socket.emit('qr', await qrPayload(screen, socket.data.base));
@@ -30,21 +30,26 @@ module.exports = function realtime(io, { screens, sessions, auth, qr, baseUrlFro
         return out;
     }
 
-    io.use((socket, next) => {
-        const hs = socket.handshake;
-        socket.data.base = baseUrlFrom(hs.headers, hs.secure);
-        const screenToken = hs.auth && hs.auth.screenToken;
-        if (screenToken) {
-            const screen = screens.byToken(screenToken);
-            if (!screen || !screen.active) return next(new Error('invalid screen'));
-            socket.data.screenId = screen.id;
+    io.use(async (socket, next) => {
+        try {
+            const hs = socket.handshake;
+            socket.data.base = baseUrlFrom(hs.headers, hs.secure);
+            const screenToken = hs.auth && hs.auth.screenToken;
+            if (screenToken) {
+                const screen = await screens.byToken(screenToken);
+                if (!screen || !screen.active) return next(new Error('invalid screen'));
+                socket.data.screenId = screen.id;
+                return next();
+            }
+            const session = await sessions.fromToken(sessions.parseCookies(hs.headers.cookie)[sessions.COOKIE]);
+            const principal = await auth.principalFor(session);
+            if (!principal) return next(new Error('unauthorized'));
+            socket.data.principal = { kind: principal.kind, permissions: [...principal.permissions], expiresAt: principal.expiresAt };
             return next();
+        } catch (err) {
+            console.error('[socket]', err.message);
+            return next(new Error('unavailable'));
         }
-        const session = sessions.fromToken(sessions.parseCookies(hs.headers.cookie)[sessions.COOKIE]);
-        const principal = auth.principalFor(session);
-        if (!principal) return next(new Error('unauthorized'));
-        socket.data.principal = { kind: principal.kind, permissions: [...principal.permissions], expiresAt: principal.expiresAt };
-        return next();
     });
 
     io.on('connection', (socket) => {
@@ -55,7 +60,7 @@ module.exports = function realtime(io, { screens, sessions, auth, qr, baseUrlFro
             socket.join(`screen:${id}`);
             if (!connected.has(id)) connected.set(id, new Set());
             connected.get(id).add(socket.id);
-            screens.markConnected(id);
+            screens.markConnected(id).catch((e) => console.error('[socket]', e.message));
             io.to('screens').emit('screens:status', screenStatus());
             sendQr(socket).catch((e) => console.error('[qr]', e));
             socket.on('disconnect', () => {

@@ -3,6 +3,12 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { start } = require('./helpers');
+const time = require('../src/time');
+
+// The smallest files that pass for each image type.
+const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32, 1)]);
+const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(64, 2)]);
+const SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>');
 
 test('admin sign-in, QR editing, scopes and expiry', async (t) => {
     const app = await start();
@@ -21,19 +27,20 @@ test('admin sign-in, QR editing, scopes and expiry', async (t) => {
         const anon = app.client();
         const ok = await anon.get(`/api/screen/${screenToken}/board`);
         assert.equal(ok.status, 200);
-        assert.equal(ok.data.board.units[0].slots.length, 6);
+        assert.ok(ok.data.board.units[0].slots.length >= 6);
         assert.equal(ok.data.board.units[0].vehicle.number, '26613');
+        assert.equal(ok.data.screen.theme, 'auto', 'new screens follow sunset');
+        assert.equal(typeof ok.data.screen.dark.dark, 'boolean');
+        assert.ok(ok.data.screen.dark.changes.length >= 2);
         assert.equal((await anon.get('/api/screen/not-a-token/board')).status, 404);
     });
 
     const today = app.ctx.today();
-    const scan = async () => {
-        const c = app.client();
-        const { token } = app.ctx.qr.issue(app.ctx.screens.get(screen.id));
-        const r = await c.get(`/e/${token}`);
+    const scan = async (c) => {
+        const r = await app.scan(screen.id, c);
         assert.equal(r.status, 302);
         assert.equal(r.location, '/edit');
-        return c;
+        return r.client;
     };
 
     await t.test('scanning the QR code gives a one-hour edit session', async () => {
@@ -46,22 +53,57 @@ test('admin sign-in, QR editing, scopes and expiry', async (t) => {
 
         const key = (await editor.get(`/api/board/${today}`)).data.units[0].slots[0].key;
         const url = `/api/board/${today}/units/${unit.id}/slots/${key}`;
-        assert.equal((await editor.patch(url, { person: 'Smith, Jim' })).status, 428, 'must give a name first');
+        assert.equal((await editor.patch(url, { person: 'Rivera, Alex' })).status, 428, 'must give a name first');
         assert.equal((await editor.post('/api/session/name', { name: 'Dan' })).status, 200);
-        assert.equal((await editor.patch(url, { person: 'Smith, Jim' })).status, 200);
-        assert.equal((await editor.get(`/api/board/${today}`)).data.units[0].slots[0].person, 'Smith, Jim');
+        assert.equal((await editor.patch(url, { person: 'Rivera, Alex' })).status, 200);
+        assert.equal((await editor.get(`/api/board/${today}`)).data.units[0].slots[0].person, 'Rivera, Alex');
 
-        assert.equal((await editor.get('/api/board/2031-01-01')).status, 403, 'outside the edit window');
         assert.equal((await editor.post(`/api/board/${today}/units/${unit.id}/reset`)).status, 403, 'QR editors cannot reset');
         assert.equal((await editor.get('/api/admin/catalog')).status, 401, 'QR editors are not admins');
 
         const log = (await admin.get('/api/admin/audit')).data.find((a) => a.action === 'board.slot_update');
         assert.match(log.actor_name, /^Dan \(QR via Main TV\)$/);
+        assert.equal(log.details.after.person, 'Rivera, Alex');
+    });
+
+    await t.test('QR editors can work up to seven days ahead, and no further', async () => {
+        const editor = await scan();
+        await editor.post('/api/session/name', { name: 'Dan' });
+        const w = (await editor.get('/api/session')).data.editWindow;
+        assert.equal(w.to, time.addDays(today, 7));
+        const week = time.addDays(today, 7);
+        const key = (await editor.get(`/api/board/${week}`)).data.units[0].slots[0].key;
+        assert.equal((await editor.patch(`/api/board/${week}/units/${unit.id}/slots/${key}`, { person: 'Chen, Morgan' })).status, 200);
+        assert.equal((await editor.get(`/api/board/${time.addDays(today, 8)}`)).status, 403);
+        assert.equal((await editor.get(`/api/board/${time.addDays(w.from, -1)}`)).status, 403, 'not the past either');
+        assert.equal((await editor.get('/api/board/2031-01-01')).status, 403);
+    });
+
+    await t.test('a phone is asked for a name once, then remembered', async () => {
+        const phone = await scan();
+        assert.equal((await phone.get('/api/session')).data.name, null, 'a new device has no name');
+        await phone.post('/api/session/name', { name: '  Sam   Okafor ' });
+        assert.ok(phone.jar.has('hs_editor'), 'the name is kept in its own cookie');
+
+        // Later: the one-hour session is long gone, but the phone still has the name cookie.
+        phone.jar.delete('hs_session');
+        await scan(phone);
+        const s = (await phone.get('/api/session')).data;
+        assert.equal(s.name, 'Sam Okafor');
+        const key = (await phone.get(`/api/board/${today}`)).data.units[0].slots[1].key;
+        assert.equal((await phone.patch(`/api/board/${today}/units/${unit.id}/slots/${key}`, { person: 'Novak, Jordan' })).status, 200,
+            'no name prompt the second time');
+
+        // If the cookie is gone (cleared, or another device), they are asked again.
+        phone.jar.clear();
+        await scan(phone);
+        assert.equal((await phone.get('/api/session')).data.name, null);
+        assert.equal((await phone.post('/api/session/name', { name: 'x' })).status, 400, 'a name needs at least two characters');
     });
 
     await t.test('an expired or junk QR token is refused', async () => {
         const c = app.client();
-        const old = app.ctx.qr.issue(app.ctx.screens.get(screen.id), Date.now() - 20 * 60000).token;
+        const old = app.ctx.qr.issue(await app.ctx.screens.get(screen.id), Date.now() - 20 * 60000).token;
         assert.equal((await c.get(`/e/${old}`)).status, 410);
         assert.equal((await c.get('/e/1.abc.0123456789abcdef')).status, 410);
     });
@@ -69,7 +111,7 @@ test('admin sign-in, QR editing, scopes and expiry', async (t) => {
     await t.test('an edit session stops working when it expires', async () => {
         const editor = await scan();
         await editor.post('/api/session/name', { name: 'Dan' });
-        app.ctx.db.prepare("UPDATE sessions SET expires_at = ? WHERE kind = 'qr'").run(Date.now() - 1);
+        await app.ctx.db.run("UPDATE sessions SET expires_at = ? WHERE kind = 'qr'", Date.now() - 1);
         assert.equal((await editor.get(`/api/board/${today}`)).status, 401);
     });
 
@@ -92,9 +134,12 @@ test('admin sign-in, QR editing, scopes and expiry', async (t) => {
         assert.equal((await editor.get('/api/session')).status, 401);
     });
 
-    await t.test('cross-site writes are blocked', async () => {
+    await t.test('cross-site writes are blocked and duplicate names are refused', async () => {
         const r = await admin.call('POST', '/api/admin/vehicles', { number: 'X1' }, { origin: 'https://evil.example' });
         assert.equal(r.status, 403);
+        const dup = await admin.post('/api/admin/units', { name: 'P1' });
+        assert.equal(dup.status, 409);
+        assert.match(dup.data.error, /already in use/);
     });
 });
 
@@ -103,12 +148,12 @@ test('roles decide what a user can do', async (t) => {
     t.after(app.stop);
     const admin = await app.admin();
     const { db, users, sessions } = app.ctx;
+    const roleId = async (name) => (await db.get('SELECT id FROM roles WHERE name = ?', name)).id;
 
     // What a Keycloak login will do: map the token's roles onto local roles.
-    const it = db.prepare("SELECT id FROM roles WHERE name = 'IT'").get();
-    await admin.post('/api/admin/role-mappings', { provider: 'keycloak', claimValue: 'headsup-it', roleId: it.id });
-    const user = users.syncExternalUser('keycloak', { subject: 'kc-123', username: 'pat', displayName: 'Pat Example' }, ['headsup-it', 'unrelated']);
-    const { token } = sessions.create({ kind: 'user', userId: user.id, ttlMs: 60000 });
+    await admin.post('/api/admin/role-mappings', { provider: 'keycloak', claimValue: 'headsup-it', roleId: await roleId('IT') });
+    const user = await users.syncExternalUser('keycloak', { subject: 'kc-123', username: 'pat', displayName: 'Pat Example' }, ['headsup-it', 'unrelated']);
+    const { token } = await sessions.create({ kind: 'user', userId: user.id, ttlMs: 60000 });
     const pat = app.client();
     const asPat = (method, path, body) => pat.call(method, path, body, { cookie: `${sessions.COOKIE}=${token}` });
 
@@ -119,20 +164,18 @@ test('roles decide what a user can do', async (t) => {
     assert.equal((await asPat('GET', '/api/board/2026-12-18')).status, 403, 'IT cannot edit the board');
 
     // Losing the Keycloak role removes the mapped role at the next login; manual roles stay.
-    const scheduler = db.prepare("SELECT id FROM roles WHERE name = 'Scheduler'").get();
-    await admin.patch(`/api/admin/users/${user.id}`, { roleIds: [scheduler.id] });
-    users.syncExternalUser('keycloak', { subject: 'kc-123', username: 'pat' }, []);
+    await admin.patch(`/api/admin/users/${user.id}`, { roleIds: [await roleId('Scheduler')] });
+    await users.syncExternalUser('keycloak', { subject: 'kc-123', username: 'pat' }, []);
     assert.equal((await asPat('GET', '/api/admin/drivers')).status, 403);
     assert.equal((await asPat('GET', '/api/board/2031-01-01')).status, 200, 'Scheduler can edit any date');
 
     await admin.patch(`/api/admin/users/${user.id}`, { active: false });
     assert.equal((await asPat('GET', '/api/session')).status, 401, 'deactivated users are signed out');
 
-    const builtin = db.prepare("SELECT id FROM roles WHERE name = 'Administrator'").get();
-    assert.equal((await admin.patch(`/api/admin/roles/${builtin.id}`, { permissions: [] })).status, 400, 'Administrator is fixed');
+    assert.equal((await admin.patch(`/api/admin/roles/${await roleId('Administrator')}`, { permissions: [] })).status, 400, 'Administrator is fixed');
 });
 
-test('drivers register by heartbeat, receive commands and go offline', async (t) => {
+test('drivers register by heartbeat, receive commands, send screenshots and go offline', async (t) => {
     const app = await start();
     t.after(app.stop);
     const admin = await app.admin();
@@ -140,7 +183,12 @@ test('drivers register by heartbeat, receive commands and go offline', async (t)
     await admin.post('/api/admin/locations', { name: 'Main Street Station' });
     const id = '123e4567-e89b-42d3-a456-426614174000';
     const beat = (body, token = screenToken) => app.client().call('POST', '/api/driver/heartbeat',
-        { driverId: id, version: '1.0.0', telemetry: { hostname: 'pi-main', ips: [{ iface: 'wlan0', address: '10.0.0.5', family: 'ipv4' }] }, ...body },
+        {
+            driverId: id,
+            version: '1.1.0',
+            telemetry: { hostname: 'pi-main', ips: [{ iface: 'wlan0', address: '10.0.0.5', family: 'ipv4' }], capabilities: { screenshot: true } },
+            ...body,
+        },
         { authorization: `Bearer ${token}` });
 
     assert.equal((await beat({}, 'wrong')).status, 401);
@@ -153,6 +201,8 @@ test('drivers register by heartbeat, receive commands and go offline', async (t)
     assert.equal(list.length, 1);
     assert.equal(list[0].online, true);
     assert.equal(list[0].telemetry.ips[0].address, '10.0.0.5');
+    assert.equal(list[0].canScreenshot, true);
+    assert.equal(list[0].screenshot, null);
 
     await admin.patch(`/api/admin/drivers/${id}`, { name: 'Day room Pi' });
     const cmd = (await admin.post(`/api/admin/drivers/${id}/commands`, { type: 'reload' })).data;
@@ -162,11 +212,46 @@ test('drivers register by heartbeat, receive commands and go offline', async (t)
     assert.deepEqual(second.data.commands, [{ id: cmd.id, type: 'reload' }]);
     const third = await beat({ commandResults: [{ id: cmd.id, ok: true, message: 'browser restarted' }] });
     assert.deepEqual(third.data.commands, [], 'commands are delivered once');
-    const detail = (await admin.get(`/api/admin/drivers/${id}`)).data;
+    let detail = (await admin.get(`/api/admin/drivers/${id}`)).data;
     assert.equal(detail.commands[0].message, 'browser restarted');
+    assert.equal(detail.commands[0].ok, true);
 
-    app.ctx.db.prepare('UPDATE drivers SET last_seen_at = unixepoch() - 600').run();
-    assert.deepEqual(app.ctx.drivers.sweepOffline(95), [id]);
+    await t.test('an admin asks for a screenshot and the driver sends it', async () => {
+        const shot = (await admin.post(`/api/admin/drivers/${id}/commands`, { type: 'screenshot' })).data;
+        assert.deepEqual((await beat({})).data.commands, [{ id: shot.id, type: 'screenshot' }]);
+        assert.equal((await admin.get(`/api/admin/drivers/${id}/screenshot`)).status, 404, 'nothing until it arrives');
+
+        const upload = (body, headers = {}) => app.client().call('POST', '/api/driver/screenshot', body, {
+            authorization: `Bearer ${screenToken}`, 'content-type': 'image/jpeg', 'x-driver-id': id, 'x-command-id': String(shot.id), ...headers,
+        });
+        assert.equal((await upload(JPEG, { authorization: 'Bearer wrong' })).status, 401);
+        assert.equal((await upload(JPEG, { 'x-driver-id': '00000000-0000-4000-8000-000000000000' })).status, 404);
+        assert.equal((await upload(Buffer.from('<html>not an image</html>'))).status, 415);
+        assert.equal((await upload(JPEG, { 'content-type': 'text/html' })).status, 415);
+        assert.equal((await upload(Buffer.concat([JPEG, Buffer.alloc(5 * 1024 * 1024)]))).status, 413);
+        assert.equal((await upload(JPEG)).status, 200);
+
+        const got = await admin.get(`/api/admin/drivers/${id}/screenshot`);
+        assert.equal(got.status, 200);
+        assert.equal(got.headers.get('content-type'), 'image/jpeg');
+        assert.ok(got.bytes.equals(JPEG), 'the admin sees exactly what the driver sent');
+        detail = (await admin.get(`/api/admin/drivers/${id}`)).data;
+        assert.equal(detail.driver.screenshot.size, JPEG.length);
+
+        // Screenshots have their own permission.
+        const { db, users, sessions } = app.ctx;
+        const role = (await admin.post('/api/admin/roles', { name: 'Driver viewer', permissions: ['drivers.view', 'drivers.manage'] })).data;
+        const user = await users.syncExternalUser('keycloak', { subject: 'kc-9', username: 'lee' }, []);
+        await db.run("INSERT INTO user_roles (user_id, role_id, source) VALUES (?, ?, 'manual')", user.id, role.id);
+        const { token } = await sessions.create({ kind: 'user', userId: user.id, ttlMs: 60000 });
+        const asLee = (method, path, body) => app.client().call(method, path, body, { cookie: `${sessions.COOKIE}=${token}` });
+        assert.equal((await asLee('GET', `/api/admin/drivers/${id}/screenshot`)).status, 403);
+        assert.equal((await asLee('POST', `/api/admin/drivers/${id}/commands`, { type: 'screenshot' })).status, 403);
+        assert.equal((await asLee('POST', `/api/admin/drivers/${id}/commands`, { type: 'reload' })).status, 200);
+    });
+
+    await app.ctx.db.run('UPDATE drivers SET last_seen_at = unixepoch() - 600');
+    assert.deepEqual(await app.ctx.drivers.sweepOffline(95), [id]);
     list = (await admin.get('/api/admin/drivers')).data.drivers;
     assert.equal(list[0].online, false);
 });
@@ -178,17 +263,152 @@ test('the saved roster can be edited and a fix reaches the board', async (t) => 
     const { unit } = await app.seed(admin);
     const today = app.ctx.today();
     const key = (await admin.get(`/api/board/${today}`)).data.units[0].slots[0].key;
-    await admin.patch(`/api/board/${today}/units/${unit.id}/slots/${key}`, { person: 'Prendergst, Brian' });
-    await admin.post('/api/admin/people', { names: 'Shim, Joseph\nHelms, Jackie\nshim, joseph\n\n' });
+    await admin.patch(`/api/board/${today}/units/${unit.id}/slots/${key}`, { person: 'Kowalsky, Ada' });
+    await admin.post('/api/admin/people', { names: 'Yamada, Ken\nFischer, Lena\nyamada, ken\n\n' });
     let people = (await admin.get('/api/admin/people')).data;
-    assert.deepEqual(people.map((p) => p.name), ['Helms, Jackie', 'Prendergst, Brian', 'Shim, Joseph']);
-    assert.equal((await admin.get('/api/editor/meta')).data.people[0], 'Prendergst, Brian', 'most used first');
+    assert.deepEqual(people.map((p) => p.name), ['Fischer, Lena', 'Kowalsky, Ada', 'Yamada, Ken']);
+    assert.equal(people[1].useCount, 1);
+    assert.equal((await admin.get('/api/editor/meta')).data.people[0], 'Kowalsky, Ada', 'most used first');
 
-    const typo = people.find((p) => p.name.startsWith('Prend'));
-    await admin.patch(`/api/admin/people/${typo.id}`, { name: 'Prendergast, Brian' });
-    assert.equal((await admin.get(`/api/board/${today}`)).data.units[0].slots[0].person, 'Prendergast, Brian');
+    const typo = people.find((p) => p.name.startsWith('Kowal'));
+    await admin.patch(`/api/admin/people/${typo.id}`, { name: 'Kowalski, Ada' });
+    assert.equal((await admin.get(`/api/board/${today}`)).data.units[0].slots[0].person, 'Kowalski, Ada');
+    assert.equal((await admin.patch(`/api/admin/people/${typo.id}`, { name: 'yamada, ken' })).status, 409, 'two people cannot share a name');
     await admin.del(`/api/admin/people/${typo.id}`);
     people = (await admin.get('/api/admin/people')).data;
     assert.equal(people.length, 2);
-    assert.equal((await admin.get(`/api/board/${today}`)).data.units[0].slots[0].person, 'Prendergast, Brian', 'removing from the roster leaves the board alone');
+    assert.equal((await admin.get(`/api/board/${today}`)).data.units[0].slots[0].person, 'Kowalski, Ada', 'removing from the roster leaves the board alone');
+});
+
+test('logos: one for the whole agency, with per-screen overrides', async (t) => {
+    const app = await start();
+    t.after(app.stop);
+    const admin = await app.admin();
+    const { screen, screenToken } = await app.seed(admin);
+    const other = (await admin.post('/api/admin/screens', { name: 'Wells St TV' })).data;
+    const logoOn = async (token) => (await app.client().get(`/api/screen/${token}/board`)).data.screen.logoUrl;
+    const upload = (name, body, type) => admin.call('POST', `/api/admin/logos?name=${encodeURIComponent(name)}`, body, { 'content-type': type });
+
+    assert.equal(await logoOn(screenToken), null, 'no logo to begin with');
+    assert.equal((await upload('Bad', Buffer.from('hello'), 'image/png')).status, 415, 'the file must really be an image');
+    assert.equal((await upload('Bad', PNG, 'application/pdf')).status, 415);
+    assert.equal((await upload('Big', Buffer.concat([PNG, Buffer.alloc(1024 * 1024)]), 'image/png')).status, 413);
+    const agency = (await upload('Agency patch', PNG, 'image/png')).data;
+    const station = (await upload('Wells St', SVG, 'image/svg+xml')).data;
+
+    await admin.patch('/api/admin/settings', { logo_id: String(agency.id) });
+    assert.equal(await logoOn(screenToken), agency.url, 'every screen gets the agency logo');
+    assert.equal(await logoOn(other.url.split('/s/')[1]), agency.url);
+
+    await admin.patch(`/api/admin/screens/${other.id}`, { logoMode: 'custom', logoId: station.id });
+    await admin.patch(`/api/admin/screens/${screen.id}`, { logoMode: 'none' });
+    assert.equal(await logoOn(other.url.split('/s/')[1]), station.url, 'one screen overrides it');
+    assert.equal(await logoOn(screenToken), null, 'another shows none');
+    assert.equal((await admin.patch(`/api/admin/screens/${screen.id}`, { logoMode: 'custom' })).status, 400, 'custom needs a logo');
+
+    const file = await app.client().get(station.url);
+    assert.equal(file.status, 200);
+    assert.equal(file.headers.get('content-type'), 'image/svg+xml');
+    assert.match(file.headers.get('content-security-policy'), /sandbox/, 'an SVG cannot run script');
+    assert.ok(file.bytes.equals(SVG));
+
+    // Deleting the agency logo clears the setting; screens fall back to no logo.
+    await admin.patch(`/api/admin/screens/${screen.id}`, { logoMode: 'default' });
+    await admin.del(`/api/admin/logos/${agency.id}`);
+    assert.equal(await logoOn(screenToken), null);
+    assert.equal((await admin.get('/api/admin/settings')).data.logo_id, '');
+    assert.equal((await admin.patch('/api/admin/settings', { logo_id: '9999' })).status, 400);
+});
+
+test('screens can be forced light or dark, and get their station\'s notes', async (t) => {
+    const app = await start();
+    t.after(app.stop);
+    const admin = await app.admin();
+    const { screen, screenToken } = await app.seed(admin);
+    const main = (await admin.post('/api/admin/locations', { name: 'Main St' })).data;
+    const wells = (await admin.post('/api/admin/locations', { name: 'Wells St' })).data;
+    await admin.post('/api/admin/announcements', { body: 'Agency-wide note' });
+    await admin.post('/api/admin/announcements', { body: 'Main St only', locationId: main.id });
+    await admin.post('/api/admin/announcements', { body: 'Wells St only', locationId: wells.id });
+    const view = async () => (await app.client().get(`/api/screen/${screenToken}/board`)).data;
+
+    assert.deepEqual((await view()).board.announcements.map((a) => a.body), ['Agency-wide note']);
+    await admin.patch(`/api/admin/screens/${screen.id}`, { locationId: main.id, theme: 'dark' });
+    let v = await view();
+    assert.equal(v.screen.theme, 'dark');
+    assert.deepEqual(v.board.announcements.map((a) => a.body), ['Agency-wide note', 'Main St only']);
+    await admin.patch(`/api/admin/screens/${screen.id}`, { locationId: wells.id, theme: 'light' });
+    v = await view();
+    assert.equal(v.screen.theme, 'light');
+    assert.deepEqual(v.board.announcements.map((a) => a.body), ['Agency-wide note', 'Wells St only']);
+    assert.equal((await admin.patch(`/api/admin/screens/${screen.id}`, { theme: 'sepia' })).status, 400);
+});
+
+test('a unit can be filled from an external schedule (medical director)', async (t) => {
+    // A stand-in for the schedule service.
+    const calls = [];
+    let answer = null;
+    const fetchImpl = async (url, opts) => {
+        calls.push({ url: String(url), key: opts.headers['x-api-key'] });
+        if (opts.headers['x-api-key'] !== 'sekrit-key') return new Response('{"error":"Unauthorized"}', { status: 401 });
+        if (!answer) return new Response('{"error":"No shift currently active"}', { status: 404 });
+        return Response.json(answer);
+    };
+    const app = await start({}, { fetchImpl });
+    t.after(app.stop);
+    const admin = await app.admin();
+    const { screenToken } = await app.seed(admin);
+    const now = Date.now();
+    answer = {
+        groups: [{
+            groupName: 'Medical Director', priority: 1,
+            startTime: new Date(now - 3600000).toISOString(), endTime: new Date(now + 3600000).toISOString(),
+            recipients: [{ firstName: 'Noor', lastName: 'Ibrahim', number: '+15085550101' }],
+        }],
+        lastUpdated: new Date(now).toISOString(), timezone: 'America/New_York', hash: 'h1',
+    };
+
+    assert.equal((await admin.post('/api/admin/units', { name: 'Bad', feedUrl: 'ftp://example.test/x' })).status, 400);
+    const md = (await admin.post('/api/admin/units', {
+        name: 'Medical Director', kind: 'command', feedUrl: 'https://schedule.example.test/api/shifts/current', feedApiKey: 'sekrit-key',
+    })).data;
+    assert.deepEqual(calls.at(-1), { url: 'https://schedule.example.test/api/shifts/current', key: 'sekrit-key' });
+
+    const onScreen = async () => {
+        const res = await app.client().get(`/api/screen/${screenToken}/board`);
+        return { text: res.bytes.toString('utf8'), unit: res.data.board.units.find((u) => u.id === md.id) };
+    };
+    let s = await onScreen();
+    assert.deepEqual(s.unit.slots.map((x) => x.person), ['Ibrahim, Noor']);
+    assert.equal(s.unit.feed, true);
+    assert.ok(!s.text.includes('5085550101') && !s.text.includes('sekrit-key'), 'no phone number or key reaches a screen');
+
+    const catalog = await admin.get('/api/admin/catalog');
+    const row = catalog.data.units.find((u) => u.id === md.id);
+    assert.equal(row.feed_key_set, true);
+    assert.ok(!catalog.bytes.toString('utf8').includes('sekrit-key'), 'the key is write-only');
+    assert.equal(catalog.data.feeds[md.id].ok, true);
+
+    // It cannot be edited by hand.
+    const today = app.ctx.today();
+    assert.equal((await admin.post(`/api/board/${today}/units/${md.id}/slots`, { start: '06:00', end: '18:00', person: 'X' })).status, 409);
+
+    // A failed poll keeps the last answer; "nobody on" clears it; a wrong key is reported.
+    answer = { nonsense: true };
+    assert.equal((await admin.post('/api/admin/feeds/refresh')).data[md.id].ok, false);
+    assert.deepEqual((await onScreen()).unit.slots.map((x) => x.person), ['Ibrahim, Noor']);
+    answer = null;
+    assert.equal((await admin.post('/api/admin/feeds/refresh')).data[md.id].ok, true);
+    assert.deepEqual((await onScreen()).unit.slots, []);
+    await admin.patch(`/api/admin/units/${md.id}`, { feedApiKey: 'wrong' });
+    assert.match((await admin.get('/api/admin/catalog')).data.feeds[md.id].error, /refused the API key/);
+
+    // Editing other fields keeps the key; clearing the URL turns the feed off and forgets it.
+    await admin.patch(`/api/admin/units/${md.id}`, { feedApiKey: 'sekrit-key' });
+    await admin.patch(`/api/admin/units/${md.id}`, { name: 'Med Director' });
+    assert.equal(calls.at(-1).key, 'sekrit-key');
+    await admin.patch(`/api/admin/units/${md.id}`, { feedUrl: '' });
+    assert.equal((await app.ctx.db.get('SELECT feed_api_key FROM units WHERE id = ?', md.id)).feed_api_key, null);
+    s = await onScreen();
+    assert.equal(s.unit.feed, false);
 });

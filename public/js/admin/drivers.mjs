@@ -1,4 +1,5 @@
 import { html, useState, useEffect, api, act, useLoad, Modal, Field, FormButtons, PageHead, ago, when, duration } from './ui.mjs';
+import { fmtDateTime } from '../common.mjs';
 
 const pct = (used, total) => (total ? `${Math.round((used / total) * 100)}%` : '—');
 
@@ -21,6 +22,7 @@ const ipList = (t) => ((t && t.ips) || []).filter((i) => i.family === 'ipv4').ma
 
 export function DriversPage({ meta, socket }) {
     const canManage = meta.me.permissions.includes('drivers.manage');
+    const canShoot = meta.me.permissions.includes('drivers.screenshot');
     const [data, reload] = useLoad(() => api('GET', '/api/admin/drivers'));
     const [cat] = useLoad(() => api('GET', '/api/admin/catalog'));
     const [modal, setModal] = useState(null);
@@ -66,6 +68,7 @@ export function DriversPage({ meta, socket }) {
                         </dl>
                         <div class="row">
                             <button class="small" onClick=${() => setModal({ type: 'details', driver: d })}>Details</button>
+                            ${canShoot && html`<button class="small" onClick=${() => setModal({ type: 'screenshot', driver: d })}>Screenshot</button>`}
                             ${canManage && html`
                                 <button class="small" onClick=${() => setModal({ type: 'edit', driver: d })}>Edit</button>
                                 <button class="small" disabled=${!d.online} onClick=${() => send(d, 'reload')}>Restart browser</button>
@@ -75,7 +78,46 @@ export function DriversPage({ meta, socket }) {
                     </div>`;
             })}</div>` : html`<div class="empty-state">No drivers have checked in yet.</div>`}
         ${modal && modal.type === 'edit' && html`<${DriverModal} driver=${modal.driver} cat=${cat} close=${() => setModal(null)} done=${() => { setModal(null); reload(); }} />`}
-        ${modal && modal.type === 'details' && html`<${DetailsModal} id=${modal.driver.id} close=${() => setModal(null)} />`}`;
+        ${modal && modal.type === 'details' && html`<${DetailsModal} id=${modal.driver.id} close=${() => setModal(null)} />`}
+        ${modal && modal.type === 'screenshot' && html`<${ScreenshotModal} id=${modal.driver.id} socket=${socket} close=${() => setModal(null)} />`}`;
+}
+
+// Shows what the TV is really displaying: the last picture the Pi sent, and a button to
+// ask for a new one. The Pi takes it at its next check-in and sends it straight back.
+function ScreenshotModal({ id, socket, close }) {
+    const [data, reload] = useLoad(() => api('GET', `/api/admin/drivers/${id}`), [id]);
+    const [asked, setAsked] = useState(null); // id of the command we sent
+    useEffect(() => {
+        const onChange = (e) => (!e || !e.id || e.id === id) && reload();
+        socket.on('drivers:changed', onChange);
+        return () => socket.off('drivers:changed', onChange);
+    }, [id]);
+    if (!data) return null;
+    const d = data.driver;
+    const cmd = asked && data.commands.find((c) => c.id === asked);
+    const waiting = cmd && !cmd.completed_at;
+    const take = () => act(async () => setAsked((await api('POST', `/api/admin/drivers/${id}/commands`, { type: 'screenshot' })).id));
+    const why = !d.online ? 'This Pi is offline, so it cannot take a screenshot right now.'
+        : !d.canScreenshot ? 'This Pi has no screenshot tool yet. Run the install command again to update its driver (it adds one), then reboot it.'
+        : null;
+    return html`
+        <${Modal} title=${`${d.name}: what the TV is showing`} close=${close} wide>
+            ${d.screenshot ? html`
+                <img class="screenshot" src=${`/api/admin/drivers/${id}/screenshot?t=${d.screenshot.takenAt}`} alt=${`Screenshot of ${d.name}'s display`} />
+                <p class="hint">Taken ${fmtDateTime(d.screenshot.takenAt, { seconds: true })} (${ago(d.screenshot.takenAt)}) · ${Math.round(d.screenshot.size / 1024)} KB.
+                    Only the most recent screenshot is kept.</p>`
+                : html`<div class="empty-state">No screenshot yet.</div>`}
+            ${why && html`<p class="hint">${why}</p>`}
+            ${cmd && html`<p class=${cmd.completed_at && !cmd.ok ? 'error' : 'hint'} role="status">${cmd.completed_at
+                ? (cmd.ok ? `Done: ${cmd.message || 'screenshot received'}.` : `The Pi could not take it: ${cmd.message || 'no reason given'}.`)
+                : cmd.delivered_at ? 'The Pi has the request and is taking the picture…'
+                : 'Waiting for the Pi to check in (up to 30 seconds)…'}</p>`}
+            <div class="row end" style="margin-top:1rem">
+                <button disabled=${Boolean(why) || waiting} onClick=${take}>${d.screenshot ? 'Take a new one' : 'Take a screenshot'}</button>
+                <span class="grow"></span>
+                <button class="primary" onClick=${close}>Close</button>
+            </div>
+        <//>`;
 }
 
 function DriverModal({ driver, cat, close, done }) {
@@ -122,7 +164,7 @@ function DetailsModal({ id, close }) {
         ['Model', t.model || '—'],
         ['Serial', t.serial || '—'],
         ['OS', [t.os, t.kernel, t.arch].filter(Boolean).join(' · ') || '—'],
-        ['Uptime', `${duration(t.uptimeSec)}${t.bootTime ? ` (booted ${new Date(t.bootTime).toLocaleString()})` : ''}`],
+        ['Uptime', `${duration(t.uptimeSec)}${t.bootTime ? ` (booted ${fmtDateTime(t.bootTime)})` : ''}`],
         ['Addresses', ((t.ips || []).map((i) => `${i.address} on ${i.iface}${i.mac ? ` [${i.mac}]` : ''}`).join('\n')) || '—'],
         ['Seen from', d.remoteIp || '—'],
         ['Gateway', t.defaultGateway || '—'],
@@ -142,7 +184,7 @@ function DetailsModal({ id, close }) {
             <h3 class="sub">Recent events</h3>
             ${data.events.length ? html`
                 <table class="list"><tbody>${data.events.map((e, i) => html`
-                    <tr key=${i}><td>${when(e.at)}</td><td>${e.type.replace('_', ' ')}</td><td class="mono">${e.details || ''}</td></tr>`)}</tbody></table>`
+                    <tr key=${i}><td>${when(e.at)}</td><td>${e.type.replace('_', ' ')}</td><td class="mono">${e.details ? JSON.stringify(e.details) : ''}</td></tr>`)}</tbody></table>`
                 : html`<p class="muted">None yet.</p>`}
             ${data.commands.length > 0 && html`
                 <h3 class="sub">Commands</h3>

@@ -1,35 +1,54 @@
 'use strict';
 
 const config = require('../src/config');
+const dbLib = require('../src/db');
 const { createApp } = require('../src/app');
 
-// Starts the app on a random port with an in-memory database.
-async function start(overrides = {}) {
+// A fresh in-process PostgreSQL with the schema and built-in rows.
+const freshDb = () => dbLib.prepare(dbLib.embedded());
+
+// Starts the app on a random port with its own empty database.
+async function start(overrides = {}, options = {}) {
     const cfg = { ...config, adminPassword: 'test-password', publicUrl: '', ...overrides };
-    const inst = createApp(cfg, { dbFile: ':memory:', startBackground: false });
+    const inst = await createApp(cfg, { db: await freshDb(), startBackground: false, ...options });
     await new Promise((resolve) => inst.server.listen(0, resolve));
     const base = `http://127.0.0.1:${inst.server.address().port}`;
 
-    // A tiny cookie-keeping client.
+    // A tiny cookie-keeping client. `body` may be a Buffer for raw uploads.
     function client() {
-        let cookie = '';
+        const jar = new Map();
         const call = async (method, path, body, headers = {}) => {
+            const raw = Buffer.isBuffer(body);
             const res = await fetch(base + path, {
                 method,
                 redirect: 'manual',
-                headers: { 'content-type': 'application/json', cookie, ...headers },
-                body: body === undefined ? undefined : JSON.stringify(body),
+                headers: {
+                    ...(raw ? {} : { 'content-type': 'application/json' }),
+                    cookie: [...jar].map(([k, v]) => `${k}=${v}`).join('; '),
+                    ...headers,
+                },
+                body: body === undefined ? undefined : (raw ? body : JSON.stringify(body)),
             });
-            for (const sc of res.headers.getSetCookie()) cookie = sc.split(';')[0];
+            for (const sc of res.headers.getSetCookie()) {
+                const [pair] = sc.split(';');
+                const i = pair.indexOf('=');
+                if (pair.slice(i + 1)) jar.set(pair.slice(0, i), pair.slice(i + 1));
+                else jar.delete(pair.slice(0, i));
+            }
+            const bytes = Buffer.from(await res.arrayBuffer());
             let data = null;
             try {
-                data = await res.json();
+                data = JSON.parse(bytes.toString('utf8'));
             } catch {
                 // not JSON
             }
-            return { status: res.status, data, location: res.headers.get('location') };
+            return { status: res.status, data, bytes, headers: res.headers, location: res.headers.get('location') };
         };
-        return { call, get: (p) => call('GET', p), post: (p, b) => call('POST', p, b), patch: (p, b) => call('PATCH', p, b), del: (p) => call('DELETE', p) };
+        return {
+            call, jar,
+            get: (p, h) => call('GET', p, undefined, h), post: (p, b, h) => call('POST', p, b, h),
+            patch: (p, b) => call('PATCH', p, b), del: (p) => call('DELETE', p),
+        };
     }
 
     async function admin() {
@@ -54,12 +73,16 @@ async function start(overrides = {}) {
         return { vehicle, section, unit, screen, screenToken: screen.url.split('/s/')[1] };
     }
 
-    const stop = () => new Promise((resolve) => inst.server.close(() => {
-        inst.close();
-        resolve();
-    }));
+    // Scans the screen's current QR code with a client (a new "phone" by default).
+    async function scan(screenId, c = client()) {
+        const { token } = inst.ctx.qr.issue(await inst.ctx.screens.get(screenId));
+        const r = await c.get(`/e/${token}`);
+        return { client: c, status: r.status, location: r.location };
+    }
 
-    return { ...inst, base, client, admin, seed, stop };
+    const stop = () => new Promise((resolve) => inst.server.close(() => inst.close().then(resolve)));
+
+    return { ...inst, base, client, admin, seed, scan, stop };
 }
 
-module.exports = { start };
+module.exports = { start, freshDb };

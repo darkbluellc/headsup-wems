@@ -43,7 +43,7 @@ Usage: install.sh --url 'https://SERVER/s/TOKEN' [options]
   --interval SEC    Heartbeat interval in seconds (default 30)
   --browser CMD     Browser binary (default: auto-detect chromium-browser/chromium)
   --user USER       Desktop user to run as (default: $SUDO_USER, else uid 1000)
-  --skip-packages   Do not apt-get install chromium/unclutter
+  --skip-packages   Do not apt-get install chromium/unclutter/grim/scrot
   -h, --help        Show this help
 EOF
 }
@@ -209,6 +209,15 @@ if [ $SKIP_PKGS -eq 0 ]; then
   else
     warn "unclutter not available; the mouse cursor may stay visible on X11"
   fi
+  # Screenshot tools for the admin "screenshot" command: grim (Wayland), scrot (X11).
+  if command -v wayfire >/dev/null || command -v labwc >/dev/null; then
+    if command -v grim >/dev/null; then ok "grim present (Wayland screenshots)"
+    elif apt_install grim >/dev/null 2>&1; then ok "installed grim (Wayland screenshots)"
+    else warn "grim not available; screenshots will not work under Wayland"; fi
+  fi
+  if command -v scrot >/dev/null; then ok "scrot present (X11 screenshots)"
+  elif apt_install scrot >/dev/null 2>&1; then ok "installed scrot (X11 screenshots)"
+  else warn "scrot not available; screenshots will not work under X11"; fi
 fi
 
 # ---------------------------------------------------------------- raspi-config

@@ -6,7 +6,8 @@ headsup-driver - Raspberry Pi display driver for the HeadsUp WEMS crew board.
 Subcommands
   agent                 Long-running health agent (systemd service, runs as the
                         desktop user). Sends heartbeats + telemetry to the server
-                        and executes the commands the server returns.
+                        and executes the commands the server returns
+                        (reload, reboot, restart_agent, screenshot).
   kiosk                 Launched from the desktop session's autostart. Keeps the
                         screen awake and supervises Chromium in kiosk mode.
   telemetry             Print the telemetry JSON once (debugging).
@@ -45,13 +46,19 @@ try:
 except ImportError:  # pragma: no cover
     fcntl = None
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 DEFAULT_CONFIG_PATH = "/etc/headsup-driver.conf"
 SYSTEM_STATE_DIR = "/var/lib/headsup-driver"
 KIOSK_STATE_NAME = "headsup-kiosk.json"
 KIOSK_RELOAD_NAME = "headsup-kiosk.reload"
 KIOSK_LOCK_NAME = "headsup-kiosk.lock"
+SHOT_REQUEST_NAME = "headsup-kiosk.screenshot-request"
+SHOT_RESULT_NAME = "headsup-kiosk.screenshot-result"
+SHOT_FILE_PREFIX = "headsup-screenshot-"
+SCREENSHOT_MAX_BYTES = 5 * 1024 * 1024
+SCREENSHOT_TIMEOUT = 60
+UPLOAD_TIMEOUT = 60
 AGENT_STATUS_NAME = "status.json"
 PENDING_RESULTS_NAME = "pending-results.json"
 EXECUTED_COMMANDS_NAME = "executed-commands.json"
@@ -813,6 +820,203 @@ def t_time():
             "localTime": datetime.datetime.now().astimezone().isoformat(timespec="seconds")}
 
 
+def t_capabilities():
+    st, _ = find_kiosk_state()
+    session = st.get("sessionType") if isinstance(st, dict) else None
+    return {"screenshot": find_screenshot_tool(session) is not None}
+
+
+# --------------------------------------------------------------------------
+# Screenshots
+# --------------------------------------------------------------------------
+
+def find_screenshot_tool(session):
+    """Return the capture tool name usable for this session type, or None.
+
+    Wayland: grim (wlroots screencopy: wayfire, labwc). X11: scrot, else ImageMagick
+    `import`. With an unknown session any of them counts (used for telemetry only).
+    """
+    wayland, x11 = ["grim"], ["scrot", "import"]
+    names = wayland if session == "wayland" else x11 if session == "x11" else wayland + x11
+    for name in names:
+        if shutil.which(name):
+            return name
+    return None
+
+
+def screenshot_attempts(tool, base_path):
+    """Capture commands to try in order, each smaller than the last: (argv, path)."""
+    if tool == "grim":
+        specs = [([], 80), (["-s", "0.5"], 70), (["-s", "0.5"], 40), (["-s", "0.25"], 40)]
+        return [(["grim"] + scale + ["-t", "jpeg", "-q", str(q), "%s-%d.jpg" % (base_path, i)],
+                 "%s-%d.jpg" % (base_path, i)) for i, (scale, q) in enumerate(specs)]
+    if tool == "scrot":
+        return [(["scrot", "-q", str(q), "%s-%d.jpg" % (base_path, i)], "%s-%d.jpg" % (base_path, i))
+                for i, q in enumerate((80, 50, 25))]
+    if tool == "import":
+        specs = [([], 80), (["-resize", "50%"], 70), (["-resize", "50%"], 40), (["-resize", "25%"], 40)]
+        return [(["import", "-window", "root"] + resize + ["-quality", str(q), "%s-%d.jpg" % (base_path, i)],
+                 "%s-%d.jpg" % (base_path, i)) for i, (resize, q) in enumerate(specs)]
+    return []
+
+
+def image_info(data):
+    """Sniff (mime, width, height) from JPEG/PNG bytes; width/height may be None."""
+    if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 24:
+        w, h = struct.unpack(">II", data[16:24])
+        return "image/png", w, h
+    if data[:2] == b"\xff\xd8":
+        i, n = 2, len(data)
+        while i + 9 < n:
+            if data[i] != 0xFF:
+                i += 1
+                continue
+            marker = data[i + 1]
+            if marker == 0xFF:
+                i += 1
+                continue
+            if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
+                i += 2
+                continue
+            seglen = struct.unpack(">H", data[i + 2:i + 4])[0]
+            if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+                h, w = struct.unpack(">HH", data[i + 5:i + 9])
+                return "image/jpeg", w, h
+            if marker == 0xDA:  # start of scan: no frame header found before it
+                break
+            i += 2 + seglen
+        return "image/jpeg", None, None
+    return None, None, None
+
+
+def capture_screenshot(session, directory, max_bytes=SCREENSHOT_MAX_BYTES):
+    """Capture the display (must run inside the graphical session).
+
+    Returns a dict: {"ok", "path", "tool", "error"}. Retries at lower quality/scale until
+    the file fits in max_bytes.
+    """
+    tool = find_screenshot_tool(session)
+    if not tool:
+        hint = "grim" if session == "wayland" else "scrot"
+        return {"ok": False, "error": "no screenshot tool installed (install %s)" % hint}
+    base = os.path.join(directory, SHOT_FILE_PREFIX + uuid.uuid4().hex[:12])
+    last_error = None
+    for argv, path in screenshot_attempts(tool, base):
+        try:
+            p = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, timeout=20, check=False)
+        except (OSError, subprocess.SubprocessError) as e:
+            last_error = "capture failed: %s" % e
+            break
+        if p.returncode != 0 or not os.path.exists(path):
+            out = p.stdout.decode("utf-8", "replace").strip().splitlines()
+            last_error = "capture failed: %s exited %d%s" % (tool, p.returncode,
+                                                             (": " + out[-1][:200]) if out else "")
+            _unlink(path)
+            break
+        size = os.path.getsize(path)
+        if 0 < size <= max_bytes:
+            os.chmod(path, 0o600)
+            return {"ok": True, "path": path, "tool": tool}
+        _unlink(path)
+        last_error = ("capture failed: empty image" if size == 0 else
+                      "screenshot still larger than %d MB at the lowest quality" % (max_bytes // (1024 * 1024)))
+        if size == 0:
+            break
+        log.info("Screenshot was %d KB (limit %d KB); retrying smaller", size // 1024, max_bytes // 1024)
+    return {"ok": False, "error": last_error or "capture failed", "tool": tool}
+
+
+def _unlink(path):
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def request_kiosk_screenshot(timeout=SCREENSHOT_TIMEOUT):
+    """Ask the kiosk (inside the desktop session) to capture the screen.
+
+    Returns (ok, message, image_bytes or None).
+    """
+    st, path = find_kiosk_state()
+    if not st or not pid_alive(st.get("supervisorPid")):
+        return False, "kiosk not running", None
+    if "screenshotTool" not in st:  # kiosk process started by a pre-1.1.0 driver
+        return False, "kiosk is running an older driver version; reboot the Pi to enable screenshots", None
+    d = os.path.dirname(path)
+    req_id = uuid.uuid4().hex
+    result_path = os.path.join(d, SHOT_RESULT_NAME)
+    _unlink(result_path)
+    try:
+        atomic_write_json(os.path.join(d, SHOT_REQUEST_NAME),
+                          {"id": req_id, "maxBytes": SCREENSHOT_MAX_BYTES, "requestedAt": iso()}, 0o600)
+    except OSError as e:
+        return False, "could not write screenshot request: %s" % e, None
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        time.sleep(0.5)
+        res = read_json(result_path)
+        if not isinstance(res, dict) or res.get("id") != req_id:
+            continue
+        _unlink(result_path)
+        if not res.get("ok"):
+            return False, res.get("error") or "capture failed", None
+        img = res.get("path") or ""
+        # Only read files the kiosk created in its own directory.
+        if os.path.dirname(img) != d or not os.path.basename(img).startswith(SHOT_FILE_PREFIX):
+            return False, "capture failed: unexpected screenshot path", None
+        try:
+            with open(img, "rb") as f:
+                data = f.read(SCREENSHOT_MAX_BYTES + 1)
+        except OSError as e:
+            return False, "capture failed: cannot read screenshot: %s" % e, None
+        finally:
+            _unlink(img)
+        return True, "captured with %s" % res.get("tool"), data
+    _unlink(os.path.join(d, SHOT_REQUEST_NAME))
+    return False, "kiosk did not return a screenshot within %ds" % int(timeout), None
+
+
+def upload_screenshot(cfg, driver_id, command_id, data, mime):
+    """POST raw image bytes. Returns (ok, error message or None)."""
+    req = urllib.request.Request(cfg.base + "/api/driver/screenshot", data=data, method="POST", headers={
+        "Authorization": "Bearer " + cfg.token,
+        "Content-Type": mime,
+        "X-Driver-Id": driver_id,
+        "X-Command-Id": str(command_id),
+        "User-Agent": USER_AGENT,
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=UPLOAD_TIMEOUT) as resp:
+            resp.read(65536)
+            return True, None
+    except urllib.error.HTTPError as e:
+        hint = {401: " (screen token rejected)", 404: " (server does not know this driver)",
+                413: " (image too large)", 415: " (unsupported image type)"}.get(e.code, "")
+        return False, "upload failed: HTTP %d%s" % (e.code, hint)
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return False, "upload failed: %s" % getattr(e, "reason", e)
+
+
+def take_and_upload_screenshot(cfg, driver_id, command_id):
+    """Full screenshot command: capture via the kiosk, upload. Returns (ok, message)."""
+    ok, msg, data = request_kiosk_screenshot()
+    if not ok:
+        return False, msg
+    if len(data) > SCREENSHOT_MAX_BYTES:
+        return False, "screenshot larger than 5 MB; not uploaded"
+    mime, w, h = image_info(data)
+    if mime is None:
+        return False, "capture failed: tool produced an unrecognised image format"
+    ok, err = upload_screenshot(cfg, driver_id, command_id, data, mime)
+    if not ok:
+        return False, err
+    dims = ("%dx%d " % (w, h)) if w and h else ""
+    return True, "screenshot uploaded (%s%s, %d KB)" % (dims, mime.split("/")[1],
+                                                        max(1, (len(data) + 512) // 1024))
+
+
 def collect_telemetry(latency_ms=None):
     t = {}
 
@@ -850,6 +1054,7 @@ def collect_telemetry(latency_ms=None):
     put("kiosk", t_kiosk)
     put("time", t_time)
     t["network"] = {"serverLatencyMs": round(latency_ms, 1) if latency_ms is not None else None}
+    put("capabilities", t_capabilities)
     t["agentVersion"] = VERSION
     return t
 
@@ -1144,6 +1349,13 @@ class Agent(object):
                     self._add_result(cid, ok, msg)
                 elif ctype == "reboot":
                     reboot_cmd = cid
+                elif ctype == "screenshot":
+                    cfg = Config(self.config_path)
+                    if cfg.error:
+                        self._add_result(cid, False, "configuration problem: %s" % cfg.error)
+                    else:
+                        ok, msg = take_and_upload_screenshot(cfg, get_driver_id(), cid)
+                        self._add_result(cid, ok, msg)
                 elif ctype == "restart_agent":
                     restart_cmd = cid
                 else:
@@ -1346,12 +1558,59 @@ class Kiosk(object):
             "launchedWhileOffline": self.launched_offline,
             "lastReloadId": self.last_reload_id,
             "lastReloadAt": self.last_reload_at,
+            "screenshotTool": find_screenshot_tool(self.session),
             "updatedAt": iso(),
         }
         try:
             atomic_write_json(self.state_path, st, 0o644)
         except OSError as e:
             log.warning("Could not write kiosk state %s: %s", self.state_path, e)
+
+    def screenshot_worker(self):
+        """Serve screenshot requests from the agent. Runs in its own thread so a capture
+        works whatever the main loop is doing (backoff, waiting for the server...)."""
+        req_path = os.path.join(self.state_dir, SHOT_REQUEST_NAME)
+        res_path = os.path.join(self.state_dir, SHOT_RESULT_NAME)
+        last_sweep = 0.0
+        while not self.stop_event.is_set():
+            try:
+                if os.path.exists(req_path):
+                    req = read_json(req_path, {})
+                    _unlink(req_path)
+                    if isinstance(req, dict) and req.get("id"):
+                        log.info("Screenshot requested")
+                        try:
+                            max_bytes = int(req.get("maxBytes") or SCREENSHOT_MAX_BYTES)
+                        except (TypeError, ValueError):
+                            max_bytes = SCREENSHOT_MAX_BYTES
+                        res = capture_screenshot(self.session, self.state_dir,
+                                                 min(max_bytes, SCREENSHOT_MAX_BYTES))
+                        res["id"] = req["id"]
+                        atomic_write_json(res_path, res, 0o600)
+                        log.info("Screenshot %s", "captured with %s" % res.get("tool") if res.get("ok")
+                                 else "failed: %s" % res.get("error"))
+                now = time.monotonic()
+                if now - last_sweep >= 60:
+                    last_sweep = now
+                    self.sweep_screenshots(max_age=300)
+            except Exception:
+                log.exception("Screenshot worker error")
+            self.stop_event.wait(0.5)
+
+    def sweep_screenshots(self, max_age=0):
+        """Delete screenshot files nobody collected (e.g. the agent timed out)."""
+        try:
+            names = os.listdir(self.state_dir)
+        except OSError:
+            return
+        for name in names:
+            if name.startswith(SHOT_FILE_PREFIX):
+                p = os.path.join(self.state_dir, name)
+                try:
+                    if time.time() - os.stat(p).st_mtime >= max_age:
+                        os.unlink(p)
+                except OSError:
+                    pass
 
     def take_reload_request(self):
         """Return True if a reload was requested (signal or request file)."""
@@ -1548,8 +1807,12 @@ class Kiosk(object):
             os.unlink(self.reload_path)
         except OSError:
             pass
+        for stale in (SHOT_REQUEST_NAME, SHOT_RESULT_NAME):
+            _unlink(os.path.join(self.state_dir, stale))
+        self.sweep_screenshots()
         self.keep_awake(initial=True)
         self.write_state()
+        threading.Thread(target=self.screenshot_worker, name="screenshot", daemon=True).start()
 
         first = True
         last_logged_error = None
@@ -1606,6 +1869,7 @@ class Kiosk(object):
                 os.unlink(self.state_path)
             except OSError:
                 pass
+            self.sweep_screenshots()
             log.info("Kiosk stopped")
         return 0
 

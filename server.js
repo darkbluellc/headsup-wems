@@ -10,25 +10,29 @@ try {
 const config = require('./src/config');
 const { createApp } = require('./src/app');
 
-const { server, close } = createApp(config);
+async function main() {
+    const { server, close } = await createApp(config);
 
-server.listen(config.port, () => {
-    console.log(`headsup is up on port ${config.port}`);
-    if (!config.adminPassword && !config.oidc.enabled) {
-        console.warn('ADMIN_PASSWORD is not set: nobody can sign in to /admin.');
-    }
-    if (!config.publicUrl) {
-        console.warn('PUBLIC_URL is not set: QR codes and screen URLs use whatever address each request came in on.');
-    }
-});
-
-for (const sig of ['SIGINT', 'SIGTERM']) {
-    process.on(sig, () => {
-        server.close(() => {
-            close();
-            process.exit(0);
-        });
-        // Don't wait forever on open sockets.
-        setTimeout(() => process.exit(0), 3000).unref();
+    server.listen(config.port, () => {
+        console.log(`headsup is up on port ${config.port}`);
+        if (!config.adminPassword && !config.oidc.enabled) {
+            console.warn('ADMIN_PASSWORD is not set: nobody can sign in to /admin.');
+        }
+        if (!config.publicUrl) {
+            console.warn('PUBLIC_URL is not set: QR codes and screen URLs use whatever address each request came in on.');
+        }
     });
+
+    for (const sig of ['SIGINT', 'SIGTERM']) {
+        process.on(sig, () => {
+            server.close(() => close().finally(() => process.exit(0)));
+            // Don't wait forever on open sockets.
+            setTimeout(() => process.exit(0), 3000).unref();
+        });
+    }
 }
+
+main().catch((err) => {
+    console.error(`headsup could not start: ${err.message}`);
+    process.exit(1);
+});

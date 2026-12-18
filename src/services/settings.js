@@ -13,11 +13,14 @@ const EDITABLE = {
     announcements_title: (v) => String(v).trim().slice(0, 40) || null,
     weather_lat: (v) => (v === '' || (Number(v) >= -90 && Number(v) <= 90) ? String(v).trim() : null),
     weather_lon: (v) => (v === '' || (Number(v) >= -180 && Number(v) <= 180) ? String(v).trim() : null),
+    // The agency-wide logo ('' = none). The id is checked by the route that sets it.
+    logo_id: (v) => (v === '' || /^\d+$/.test(String(v)) ? String(v) : null),
 };
 
-module.exports = function settingsService(db) {
-    const cache = new Map(db.prepare('SELECT key, value FROM settings').all().map((r) => [r.key, r.value]));
-    const upsert = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value');
+// Settings are read constantly and change rarely, so they are kept in memory; reads are
+// synchronous and writes go to the database first.
+module.exports = async function settingsService(db) {
+    const cache = new Map((await db.all('SELECT key, value FROM settings')).map((r) => [r.key, r.value]));
 
     return {
         get: (k) => cache.get(k),
@@ -26,14 +29,14 @@ module.exports = function settingsService(db) {
             for (const k of Object.keys(EDITABLE)) out[k] = cache.get(k) ?? '';
             return out;
         },
-        update(patch) {
+        async update(patch) {
             const changed = {};
             for (const [k, v] of Object.entries(patch || {})) {
                 if (!EDITABLE[k]) continue;
                 const clean = EDITABLE[k](v ?? '');
                 if (clean === null) throw Object.assign(new Error(`Invalid value for ${k}`), { status: 400 });
                 if (cache.get(k) !== clean) {
-                    upsert.run(k, clean);
+                    await db.run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value', k, clean);
                     cache.set(k, clean);
                     changed[k] = clean;
                 }

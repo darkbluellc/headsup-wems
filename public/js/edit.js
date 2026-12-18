@@ -18,14 +18,15 @@ function Countdown({ expiresAt, offset, onExpired }) {
     return html`<span class=${`pill countdown ${s < 300 ? 'warn' : ''}`} title="Scan the code on the board again for more time">${text}</span>`;
 }
 
-function NamePrompt({ onDone }) {
-    const [name, setName] = useState(localStorage.getItem('headsup:name') || '');
+// Asked the first time a phone is used (the server then remembers the name in a cookie on
+// this device), and again only if someone taps "Not you?".
+function NamePrompt({ current, onDone, onCancel }) {
+    const [name, setName] = useState(current || '');
     const [error, setError] = useState(null);
     const submit = async (e) => {
         e.preventDefault();
         try {
             const r = await api('POST', '/api/session/name', { name });
-            localStorage.setItem('headsup:name', r.name);
             onDone(r.name);
         } catch (err) {
             setError(err.message);
@@ -34,7 +35,7 @@ function NamePrompt({ onDone }) {
     return html`
         <div class="center-card"><div class="card">
             <h1>Who's editing?</h1>
-            <p class="muted">Your name is recorded with the changes you make.</p>
+            <p class="muted">Your name is recorded with the changes you make. This device will remember it.</p>
             <form onSubmit=${submit}>
                 <div class="field">
                     <label for="name">Your name</label>
@@ -42,6 +43,7 @@ function NamePrompt({ onDone }) {
                 </div>
                 ${error && html`<p class="error">${error}</p>`}
                 <button class="primary" type="submit" style="width:100%">Continue</button>
+                ${onCancel && html`<button type="button" style="width:100%;margin-top:0.5rem" onClick=${onCancel}>Cancel</button>`}
             </form>
         </div></div>`;
 }
@@ -58,6 +60,7 @@ function App() {
     const [session, setSession] = useState(null);
     const [expired, setExpired] = useState(false);
     const [socket, setSocket] = useState(null);
+    const [renaming, setRenaming] = useState(false);
 
     useEffect(() => {
         api('GET', '/api/session')
@@ -70,14 +73,19 @@ function App() {
 
     if (expired) return html`<${Expired} />`;
     if (!session || !socket) return null;
-    if (session.kind === 'qr' && !session.name) {
-        return html`<${NamePrompt} onDone=${(name) => setSession({ ...session, name })} />`;
+    if (session.kind === 'qr' && (!session.name || renaming)) {
+        const done = (name) => {
+            setSession({ ...session, name });
+            setRenaming(false);
+        };
+        return html`<${NamePrompt} current=${session.name} onDone=${done} onCancel=${session.name ? () => setRenaming(false) : null} />`;
     }
     return html`
         <div class="topbar">
             <div class="grow">
                 <h1>${session.orgName} crew board</h1>
-                <div class="sub">${session.name}${session.screenName ? ` · via ${session.screenName}` : ''}</div>
+                <div class="sub">${session.name}${session.screenName ? ` · via ${session.screenName}` : ''}
+                    ${session.kind === 'qr' && html` · <button class="linkish" onClick=${() => setRenaming(true)}>Not you?</button>`}</div>
             </div>
             ${session.kind === 'qr'
                 ? html`<${Countdown} expiresAt=${session.expiresAt} offset=${session.offset} onExpired=${() => setExpired(true)} />`

@@ -53,6 +53,8 @@ body {
   align-items: baseline;
   gap: 1rem;
 }
+#header .brand { display: flex; align-items: baseline; min-width: 0; }
+#logo { height: 1.9rem; max-width: 9rem; object-fit: contain; align-self: center; margin-right: 0.7rem; }
 #location { font-size: 0.8em; color: #a4a4a4; margin-left: 0.9rem; }
 #time { margin-left: 1.3rem; color: #ddd; font-variant-numeric: tabular-nums; }
 
@@ -85,6 +87,7 @@ body {
 .supercell h4.down { color: var(--down); font-weight: 700; }
 .supercell p { margin: 0; font-size: 0.82rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .supercell .shift.now p { color: var(--now); font-weight: 500; }
+.supercell p .label { font-weight: 500; }
 .supercell .notes { font-weight: 500; color: var(--note); font-size: 0.85rem; min-height: 0.2rem; overflow-wrap: anywhere; }
 .empty { margin: auto; color: var(--muted); font-size: 1.2rem; text-align: center; }
 
@@ -102,6 +105,8 @@ body {
 #footer h1 { margin: 0 0 0.2rem; font-size: 1.05rem; font-weight: 700; }
 #notes-body p { margin: 0; padding: 0.2rem 0; font-size: 0.95rem; border-bottom: 1px solid rgba(128, 128, 128, 0.2); }
 #notes-body p:last-child { border-bottom: 0; }
+/* Station notes get a marker so they read apart from the agency-wide ones. */
+#notes-body p.station { border-left: 0.18rem solid var(--note); padding-left: 0.45rem; }
 #weather-body { display: flex; gap: 1.2rem; align-items: flex-start; font-size: 0.85rem; }
 #weather-body .now-temp { font-size: 2.1rem; font-weight: 700; line-height: 1; }
 #weather-body .period b { display: block; }

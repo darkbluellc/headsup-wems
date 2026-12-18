@@ -2,7 +2,7 @@
 
 // Every permission the app checks. Roles are named sets of these; '*' grants all.
 const PERMISSIONS = {
-    'board.edit': 'Edit the board for today and the next few days',
+    'board.edit': 'Edit the board for today and the days ahead',
     'board.edit_any_date': 'Edit the board for any date',
     'board.reset': 'Reset a unit\'s day back to its standard shifts',
     'announcements.manage': 'Manage the notes shown on screens',
@@ -14,6 +14,7 @@ const PERMISSIONS = {
     'screens.manage': 'Create, change and delete screens and their tokens',
     'drivers.view': 'View Raspberry Pi drivers and their health',
     'drivers.manage': 'Rename, relocate, command and remove drivers',
+    'drivers.screenshot': 'Take and view screenshots of what a driver\'s TV is showing',
     'users.manage': 'Manage users, roles and identity-provider role mappings',
     'settings.manage': 'Change organization settings',
     'audit.view': 'View the audit log',

@@ -1,5 +1,5 @@
 import { html, useState, useEffect, useCallback } from '/vendor/htm-preact.mjs';
-import { api } from '../common.mjs';
+import { api, fmtDateTime } from '../common.mjs';
 
 export { html, useState, useEffect, useCallback, api };
 
@@ -90,7 +90,30 @@ export function ago(sec) {
     return `${Math.floor(s / 86400)} d ago`;
 }
 
-export const when = (sec) => (sec ? new Date(sec * 1000).toLocaleString() : '—');
+// unix seconds -> date and 24-hour time
+export const when = (sec) => fmtDateTime(sec, { seconds: true });
+
+// A button that uploads an image as a new logo and hands back the saved logo.
+export function LogoUpload({ onDone, label = 'Upload a logo' }) {
+    const [busy, setBusy] = useState(false);
+    const pick = async (e) => {
+        const file = e.target.files[0];
+        e.target.value = '';
+        if (!file) return;
+        setBusy(true);
+        await act(async () => {
+            const res = await fetch(`/api/admin/logos?name=${encodeURIComponent(file.name.replace(/\.[^.]+$/, ''))}`, {
+                method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream' }, body: file, credentials: 'same-origin',
+            });
+            const data = await res.json().catch(() => null);
+            if (!res.ok) throw Object.assign(new Error((data && data.error) || `Upload failed (${res.status})`), { status: res.status });
+            onDone(data);
+        }, 'Logo uploaded');
+        setBusy(false);
+    };
+    return html`<label class=${`btn small ${busy ? 'disabled' : ''}`}>${busy ? 'Uploading…' : label}
+        <input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" hidden disabled=${busy} onChange=${pick} /></label>`;
+}
 
 export function duration(sec) {
     if (sec == null) return '—';

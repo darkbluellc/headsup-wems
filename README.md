@@ -10,36 +10,61 @@ drive the TVs and report their health back.
 
 - **Board screens** (`/s/<token>`): each screen has its own secret URL. It shows the units
   for the current board day with who is on each shift, open seats, units that are down,
-  per-unit notes, station notes and the weather. Past shifts dim and the current one is
-  marked. The layout scales itself to fit the TV. Updates are pushed over a WebSocket.
+  per-unit notes, agency-wide and station notes, and the weather. Past shifts dim and the
+  current one is marked. The layout scales itself to fit the TV. Updates are pushed over a
+  WebSocket. All times are 24-hour.
+- **Day start per unit**: the board day starts at 06:00 by default, and a unit can have
+  its own start (07:00 for units whose shifts are counted from 0700). Until a unit's day
+  starts it still shows yesterday's crew, and a shift that runs past the start stays on
+  the board until it ends.
+- **Light and dark**: a screen follows the sun by default (dark from 15 minutes before
+  sunset to 15 minutes after sunrise, worked out from the weather location) or is forced
+  light or dark. TVs are expected to stay on; nothing blanks them.
+- **Logos**: one logo in the header of every screen, with a different logo or none on
+  individual screens.
 - **QR editing** (`/e/<token>` → `/edit`): the code in the corner of a screen changes every
   5 minutes. Scanning it gives that phone a 1-hour edit session for the units on that
-  screen. Editors give their name once; every change is written to the audit log.
+  screen, for today and the next 7 days (configurable). Editors must give their name; the
+  phone remembers it in a long-lived cookie, so they are asked again only on a new device
+  or after clearing cookies. Every change is written to the audit log.
 - **Standard shifts**: each unit has standard shifts per day of the week (set several days
   at once), each with a crew size. A shift can give individual crew members their own
   start and end times. Any single day can then be changed on the board (different times
   for one person, extra people, a swapped vehicle, unit down) without touching the standard.
 - **Saved names**: every name put on the board is remembered and offered as a one-tap
   suggestion. Admins can add, fix and remove names.
+- **Units filled from an on-call schedule**: a unit (for example Medical Director) can
+  take its crew from a URL instead of standard shifts. The server asks the URL who is on
+  right now every 5 minutes, sending the unit's key in an `x-api-key` header, and pushes
+  any change to the screens. See [Schedule feeds](#schedule-feeds).
 - **Admin** (`/admin`): units, board sections, vehicles, locations, notes, people, screens,
   drivers, roles, audit log and settings. Sign in with `ADMIN_PASSWORD`.
 - **Raspberry Pi driver** (`driver/`): opens a screen full screen at boot, turns off sleep
   and screen blanking, restarts the browser if it dies, and reports IP addresses, Wi-Fi
   signal, temperature, power problems, display and browser state to the Drivers page.
-  Admins can restart the browser or reboot a Pi from there.
+  Admins can restart the browser or reboot a Pi from there, and take a screenshot to see
+  what a TV is really showing.
 
 ## Run it
 
-Needs Node.js 22 or newer.
+Needs Node.js 22 or newer and a PostgreSQL database (13 or newer). Create an empty
+database and a user that owns it; the tables are created at first start:
+
+```sql
+CREATE ROLE headsup LOGIN PASSWORD 'change-me';
+CREATE DATABASE headsup OWNER headsup;
+```
 
 ```sh
-cp .env.example .env      # set ADMIN_PASSWORD and PUBLIC_URL
+cp .env.example .env      # set DATABASE_URL, ADMIN_PASSWORD and PUBLIC_URL
 npm install
 npm run seed:demo         # optional: example units, vehicles, shifts and one screen
 npm start
 ```
 
-Or with Docker: `docker compose up -d --build` (data is kept in the `headsup-data` volume).
+Or with Docker: `docker compose up -d --build` against your own Postgres server, or
+`docker compose --profile with-db up -d --build` to also run a bundled Postgres (see the
+notes at the top of [docker-compose.yml](docker-compose.yml)).
 
 Then open `/admin`, and:
 
@@ -53,17 +78,37 @@ Put the server behind HTTPS (a reverse proxy such as Caddy or nginx; set `TRUST_
 and `COOKIE_SECURE=true`). `PUBLIC_URL` must be an address staff phones can reach, because
 it is what the QR code points to.
 
-All settings are described in [.env.example](.env.example). The database is a single
-SQLite file in `DATA_DIR`; back that folder up.
+All settings are described in [.env.example](.env.example). Everything, including logos
+and the latest screenshot from each Pi, is stored in the Postgres database, so backing up
+that database backs up the app.
+
+## Schedule feeds
+
+A unit with a schedule URL is read-only on the board and has no standard shifts. Every
+`FEED_POLL_SECONDS` (300) the server sends `GET <url>` with the header `x-api-key: <key>`
+and expects who is on at that moment:
+
+```json
+{ "groups": [ { "groupName": "Medical Director", "startTime": "2026-01-05T11:00:00.000Z",
+                "endTime": "2026-01-06T10:59:59.000Z",
+                "recipients": [ { "firstName": "Sam", "lastName": "Example" } ] } ] }
+```
+
+A `404` means nobody is on. Each person is shown as "Last, First" with the group's start
+and end; the group name is shown as well when the answer has more than one group, and a
+unit can be limited to certain groups. Phone numbers in the answer are ignored: they are
+never stored or sent to a screen. The key can be set and replaced but is never shown
+again. If a check fails, the last good answer stays up until its shifts end, and the Units
+page shows the error.
 
 ## How access works
 
 | Who | How they get in | What they can do |
 | --- | --- | --- |
 | A screen | Its secret URL | Read the board for its units |
-| QR editor | Scans the code on a screen (valid 5 min, session 1 h) | Edit today's board (and a configurable number of days ahead) for that screen's units |
+| QR editor | Scans the code on a screen (valid 5 min, session 1 h) and gives a name | Edit the board for that screen's units, today and the next 7 days (configurable) |
 | Signed-in user | `ADMIN_PASSWORD` today; Keycloak later | Whatever their roles allow |
-| Pi driver | The screen URL it was installed with | Send health reports, receive restart/reboot commands |
+| Pi driver | The screen URL it was installed with | Send health reports and screenshots, receive restart/reboot/screenshot commands |
 
 Permissions are grouped into roles (Access page). Every admin route checks a permission,
 never "is admin", so new roles need no code changes.
@@ -81,10 +126,11 @@ left is the OIDC redirect and callback; the steps are written out in
 ```
 server.js            entry point
 src/app.js           Express app, pages, sign-in, background jobs
-src/db.js            SQLite schema (migrations) and seed data
+src/db.js            Postgres access, schema (migrations) and seed data
 src/realtime.js      Socket.IO push and QR rotation
 src/auth/            sessions, permissions, users/roles, QR tokens, OIDC seam
-src/services/        board logic, screens, drivers, weather, settings, audit
+src/services/        board logic, schedule feeds, screens, logos, sunset times, drivers,
+                     weather, settings, audit
 src/routes/          public (screens, editors, drivers) and admin APIs
 public/              screen, edit and admin pages (no build step)
 driver/              Raspberry Pi kiosk driver and installer (see driver/README.md)
@@ -96,6 +142,8 @@ test/                node --test suites
 ```sh
 npm test
 ```
+
+The tests run against an in-process Postgres (PGlite), so they need no database server.
 
 ## History
 

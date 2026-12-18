@@ -1,4 +1,5 @@
-import { html, useState, api, act, useLoad, Modal, Field, Check, FormButtons, PageHead, ago, when } from './ui.mjs';
+import { html, useState, api, act, useLoad, Modal, Field, Check, FormButtons, PageHead, ago, when, LogoUpload } from './ui.mjs';
+import { TimeInput } from '../time-input.mjs';
 
 // ---------- vehicles ----------
 export function VehiclesPage() {
@@ -90,32 +91,38 @@ function LocationModal({ location, close, done }) {
 // ---------- notes (announcements) ----------
 export function NotesPage() {
     const [list, reload] = useLoad(() => api('GET', '/api/admin/announcements'));
+    const [cat] = useLoad(() => api('GET', '/api/admin/catalog'));
     const [modal, setModal] = useState(null);
-    if (!list) return null;
+    if (!list || !cat) return null;
     const done = () => {
         setModal(null);
         reload();
     };
     const range = (a) => (!a.start_date && !a.end_date ? 'Always' : `${a.start_date || 'now'} → ${a.end_date || 'until removed'}`);
     return html`
-        <${PageHead} title="Notes" intro="Shown in the notes panel at the bottom of every screen. Give a note dates to have it appear and disappear by itself.">
+        <${PageHead} title="Notes" intro="Shown in the notes panel at the bottom of screens. A note is either agency-wide (every screen) or for one station (only the screens at that location). Give a note dates to have it appear and disappear by itself.">
             <button class="primary" onClick=${() => setModal({})}>Add note</button>
         <//>
         ${list.length ? html`
             <div class="table-wrap"><table class="list">
-                <thead><tr><th>Note</th><th>Shown</th><th></th></tr></thead>
+                <thead><tr><th>Note</th><th>Where</th><th>Shown</th><th></th></tr></thead>
                 <tbody>${list.map((a) => html`
-                    <tr key=${a.id}><td>${a.body}</td><td style="white-space:nowrap">${range(a)}</td>
+                    <tr key=${a.id}><td>${a.body}</td>
+                        <td>${a.location_id ? html`<span class="pill bls">${a.location_name}</span>` : html`<span class="pill">Agency-wide</span>`}</td>
+                        <td style="white-space:nowrap">${range(a)}</td>
                         <td class="actions">
                             <button class="small" onClick=${() => setModal({ note: a })}>Edit</button>
                             <button class="small danger" onClick=${() => confirm('Delete this note?') && act(() => api('DELETE', `/api/admin/announcements/${a.id}`)).then(reload)}>Delete</button>
                         </td></tr>`)}</tbody>
             </table></div>` : html`<div class="empty-state">No notes.</div>`}
-        ${modal && html`<${NoteModal} note=${modal.note} close=${() => setModal(null)} done=${done} />`}`;
+        ${modal && html`<${NoteModal} note=${modal.note} locations=${cat.locations} close=${() => setModal(null)} done=${done} />`}`;
 }
 
-function NoteModal({ note, close, done }) {
-    const [f, setF] = useState({ body: note ? note.body : '', startDate: note ? note.start_date || '' : '', endDate: note ? note.end_date || '' : '' });
+function NoteModal({ note, locations, close, done }) {
+    const [f, setF] = useState({
+        body: note ? note.body : '', startDate: note ? note.start_date || '' : '', endDate: note ? note.end_date || '' : '',
+        locationId: note && note.location_id ? String(note.location_id) : '',
+    });
     const save = (e) => {
         e.preventDefault();
         act(() => (note ? api('PATCH', `/api/admin/announcements/${note.id}`, f) : api('POST', '/api/admin/announcements', f))).then((ok) => ok && done());
@@ -124,6 +131,12 @@ function NoteModal({ note, close, done }) {
         <${Modal} title=${note ? 'Edit note' : 'Add note'} close=${close}>
             <form onSubmit=${save}>
                 <${Field} label="Text"><textarea rows="3" value=${f.body} onInput=${(e) => setF({ ...f, body: e.target.value })} required maxlength="500" autofocus></textarea><//>
+                <${Field} label="Show on" hint=${locations.length ? 'A screen belongs to a station through its Location (set on the Screens page).' : 'Add locations to post a note for one station only.'}>
+                    <select value=${f.locationId} onChange=${(e) => setF({ ...f, locationId: e.target.value })}>
+                        <option value="">Every screen (agency-wide)</option>
+                        ${locations.map((l) => html`<option value=${String(l.id)} key=${l.id}>Only screens at ${l.name}</option>`)}
+                    </select>
+                <//>
                 <div class="row">
                     <div class="grow"><${Field} label="First day (optional)"><input type="date" value=${f.startDate} onInput=${(e) => setF({ ...f, startDate: e.target.value })} /><//></div>
                     <div class="grow"><${Field} label="Last day (optional)"><input type="date" value=${f.endDate} onInput=${(e) => setF({ ...f, endDate: e.target.value })} /><//></div>
@@ -192,8 +205,19 @@ function PersonModal({ person, close, done }) {
 // ---------- settings ----------
 export function SettingsPage() {
     const [f, setF] = useState(null);
+    const [logos, reloadLogos] = useLoad(() => api('GET', '/api/admin/logos'));
     useLoad(async () => setF(await api('GET', '/api/admin/settings')));
-    if (!f) return null;
+    if (!f || !logos) return null;
+    const setAgencyLogo = (id) => act(async () => {
+        setF(await api('PATCH', '/api/admin/settings', { logo_id: id ? String(id) : '' }));
+        await reloadLogos();
+    }, id ? 'Logo is now on every screen' : 'Agency logo removed');
+    const removeLogo = (l) => confirm(`Delete the logo "${l.name}"? Screens using it go back to ${l.agencyWide ? 'no logo' : 'the agency logo'}.`)
+        && act(async () => {
+            await api('DELETE', `/api/admin/logos/${l.id}`);
+            setF(await api('GET', '/api/admin/settings'));
+            await reloadLogos();
+        });
     const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
     const save = (e) => {
         e.preventDefault();
@@ -203,10 +227,10 @@ export function SettingsPage() {
         <${PageHead} title="Settings" />
         <form class="card" style="max-width:560px" onSubmit=${save}>
             <${Field} label="Organization name" hint="Shown in the header of every screen."><input value=${f.org_name} onInput=${set('org_name')} required maxlength="80" /><//>
-            <${Field} label="Board day starts at" hint="Before this time the screens still show yesterday's board, so overnight crews stay visible until their relief arrives.">
-                <input type="time" value=${f.board_rollover} onInput=${set('board_rollover')} required />
+            <${Field} label="Board day starts at" hint="24-hour time. Before this time a unit still shows yesterday's crew, so overnight crews stay visible until their relief arrives. A unit can have its own start time (Units page), and a shift that runs past the start stays until it ends.">
+                <${TimeInput} value=${f.board_rollover} onChange=${(v) => setF({ ...f, board_rollover: v })} />
             <//>
-            <${Field} label="Days ahead QR editors can edit" hint="0 means today only. Signed-in users with the right permission can edit any date.">
+            <${Field} label="Days ahead QR editors can edit" hint="0 means today only; 7 means today and the next seven days. Signed-in users with the right permission can edit any date.">
                 <input type="number" min="0" max="14" value=${f.qr_edit_days_ahead} onInput=${set('qr_edit_days_ahead')} required />
             <//>
             <${Field} label="Title of the notes panel"><input value=${f.announcements_title} onInput=${set('announcements_title')} required maxlength="40" /><//>
@@ -214,9 +238,25 @@ export function SettingsPage() {
                 <div class="grow"><${Field} label="Weather latitude"><input value=${f.weather_lat} onInput=${set('weather_lat')} inputmode="decimal" /><//></div>
                 <div class="grow"><${Field} label="Weather longitude"><input value=${f.weather_lon} onInput=${set('weather_lon')} inputmode="decimal" /><//></div>
             </div>
-            <p class="hint">Weather comes from the US National Weather Service. Leave both empty to turn it off.</p>
+            <p class="hint">Weather comes from the US National Weather Service; leave both empty to turn it off. Screens on automatic colors also use this location to go dark around sunset.</p>
             <div class="row end" style="margin-top:1rem"><button class="primary" type="submit">Save</button></div>
-        </form>`;
+        </form>
+        <div class="card" style="max-width:560px;margin-top:1rem">
+            <div class="row"><h3 class="grow" style="font-size:1.05rem">Logos</h3><${LogoUpload} onDone=${reloadLogos} /></div>
+            <p class="hint" style="margin-bottom:0.7rem">Shown at the left of the header. Pick one for every screen here; a single screen can use a
+                different one, or none, on the Screens page. The header is dark, so use a logo that reads on a dark background
+                (PNG or SVG with a transparent background works best, up to 1 MB).</p>
+            ${logos.map((l) => html`
+                <div class="logo-row" key=${l.id}>
+                    <span class="logo-thumb"><img src=${l.url} alt="" /></span>
+                    <span class="grow"><b>${l.name}</b> ${l.agencyWide && html`<span class="pill ok">On every screen</span>`}</span>
+                    ${l.agencyWide
+                        ? html`<button class="small" onClick=${() => setAgencyLogo(null)}>Stop using</button>`
+                        : html`<button class="small" onClick=${() => setAgencyLogo(l.id)}>Use on every screen</button>`}
+                    <button class="small danger" onClick=${() => removeLogo(l)}>Delete</button>
+                </div>`)}
+            ${!logos.length && html`<div class="empty-state">No logos yet.</div>`}
+        </div>`;
 }
 
 // ---------- audit log ----------

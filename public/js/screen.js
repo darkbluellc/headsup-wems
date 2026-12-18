@@ -1,5 +1,5 @@
 /* global io */
-import { fmtRange, groupSlots, shiftWindow } from './common.mjs';
+import { fmtRange, groupSlots } from './common.mjs';
 
 const token = location.pathname.split('/').filter(Boolean).pop();
 const CACHE_KEY = `headsup:screen:${token.slice(0, 8)}`;
@@ -20,7 +20,7 @@ function el(tag, className, text) {
 }
 
 // ---------- rendering ----------
-function renderUnit(unit, board) {
+function renderUnit(unit) {
     const cell = el('div', `supercell ${unit.kind}`);
     const h3 = el('h3', null, unit.name);
     if (unit.vehicle) h3.append(el('span', 'vehicle', unit.vehicle.number));
@@ -32,19 +32,23 @@ function renderUnit(unit, board) {
     } else {
         const t = now();
         for (const g of groupSlots(unit.slots)) {
+            // A shift carried over from yesterday is dropped the moment it ends.
+            if (g.carry && t >= g.endAt) continue;
             const shift = el('div', 'shift');
-            const w = shiftWindow(board.date, g.start, g.end, board.rollover);
-            shift.dataset.from = w.from.getTime();
-            shift.dataset.to = w.to.getTime();
-            if (t >= w.to) shift.classList.add('past');
-            else if (t >= w.from) shift.classList.add('now');
+            shift.dataset.from = g.startAt;
+            shift.dataset.to = g.endAt;
+            if (g.carry) shift.dataset.carry = '1';
+            if (t >= g.endAt) shift.classList.add('past');
+            else if (t >= g.startAt) shift.classList.add('now');
             const filled = g.slots.filter((s) => s.person);
             const open = g.slots.length - filled.length;
             for (const s of filled) shift.append(el('h4', null, s.person));
             // A fully open crew is one OPEN line; a partly open crew shows each missing seat.
             if (open && !filled.length) shift.append(el('h4', 'open', open > 1 ? `OPEN ×${open}` : 'OPEN'));
             else for (let i = 0; i < open; i++) shift.append(el('h4', 'open', 'OPEN'));
-            shift.append(el('p', null, fmtRange(g.start, g.end)));
+            const time = el('p', null, fmtRange(g.start, g.end));
+            if (g.label) time.prepend(el('span', 'label', `${g.label} · `));
+            shift.append(time);
             crew.append(shift);
         }
     }
@@ -55,7 +59,10 @@ function renderUnit(unit, board) {
 function render() {
     if (!data) return;
     const { screen, org, board, weather } = data;
-    document.body.classList.toggle('dark', screen.theme === 'dark');
+    applyTheme();
+    const logo = $('logo');
+    logo.hidden = !screen.logoUrl;
+    if (screen.logoUrl && logo.getAttribute('src') !== screen.logoUrl) logo.src = screen.logoUrl;
     document.title = `${org.name} | ${screen.name}`;
     $('org').textContent = org.name;
     $('location').textContent = screen.locationName || '';
@@ -66,7 +73,7 @@ function render() {
     for (const u of board.units) {
         const key = u.sectionId ?? 'none';
         if (!rows.has(key)) rows.set(key, el('div', 'row-units'));
-        rows.get(key).append(renderUnit(u, board));
+        rows.get(key).append(renderUnit(u));
     }
     if (!rows.size) display.append(el('div', 'empty', 'No units on this screen yet. Add them in the admin page.'));
     for (const row of rows.values()) display.append(row);
@@ -74,7 +81,7 @@ function render() {
     const notes = screen.showAnnouncements ? board.announcements : [];
     $('notes').hidden = !notes.length;
     $('notes-title').textContent = org.announcementsTitle || 'Notes';
-    $('notes-body').replaceChildren(...notes.map((a) => el('p', null, a.body)));
+    $('notes-body').replaceChildren(...notes.map((a) => el('p', a.scope === 'station' ? 'station' : null, a.body)));
 
     renderWeather(screen.showWeather ? weather : null);
     $('footer').hidden = $('notes').hidden && $('weather').hidden && $('qr').hidden;
@@ -119,8 +126,32 @@ function fit() {
     }
 }
 
+// Light or dark: forced by the screen's setting, or following the sunset schedule the
+// server sent (dark as of when it was sent, plus the switches still to come).
+function applyTheme() {
+    if (!data) return;
+    const { theme, dark } = data.screen;
+    let isDark = theme === 'dark';
+    if (theme === 'auto' && dark) {
+        isDark = dark.dark;
+        const t = now().getTime();
+        for (const c of dark.changes || []) if (c.at <= t) isDark = c.dark;
+    }
+    document.body.classList.toggle('dark', isDark);
+}
+
+let refreshedFor = null;
 function tickClock() {
     const t = now();
+    applyTheme();
+    // The server says when the board is next due to change by itself (a unit's day rolls
+    // over, or a carried-over shift ends); fetch a fresh one then.
+    const due = data && data.board.refreshAt;
+    if (due && t >= due && refreshedFor !== due) {
+        refreshedFor = due;
+        if (data.board.units.some((u) => u.slots.some((s) => s.carry && s.endAt <= t))) render();
+        load();
+    }
     $('date').textContent = t.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
     $('time').textContent = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
     for (const shift of document.querySelectorAll('.shift')) {

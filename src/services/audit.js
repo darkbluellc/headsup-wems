@@ -1,9 +1,6 @@
 'use strict';
 
 module.exports = function auditService(db) {
-    const insert = db.prepare(`INSERT INTO audit_log (actor_type, actor_id, actor_name, action, target, details, ip)
-                               VALUES (?, ?, ?, ?, ?, ?, ?)`);
-
     function actorOf(principal) {
         if (!principal) return { type: 'system', id: null, name: 'System' };
         if (principal.kind === 'qr') {
@@ -12,16 +9,22 @@ module.exports = function auditService(db) {
         return { type: 'user', id: String(principal.userId), name: principal.name };
     }
 
-    function log(req, action, target, details) {
+    // Never throws: a failed audit write must not fail the request it describes.
+    async function log(req, action, target, details) {
         const a = actorOf(req && req.principal);
-        insert.run(a.type, a.id, a.name, action, target || null, details ? JSON.stringify(details) : null, (req && req.ip) || null);
+        try {
+            await db.run(`INSERT INTO audit_log (actor_type, actor_id, actor_name, action, target, details, ip)
+                          VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            a.type, a.id, a.name, action, target || null, details ? JSON.stringify(details) : null, (req && req.ip) || null);
+        } catch (err) {
+            console.error('[audit]', action, err.message);
+        }
     }
 
     function list({ limit = 200, before = null } = {}) {
-        const rows = before
-            ? db.prepare('SELECT * FROM audit_log WHERE id < ? ORDER BY id DESC LIMIT ?').all(before, limit)
-            : db.prepare('SELECT * FROM audit_log ORDER BY id DESC LIMIT ?').all(limit);
-        return rows.map((r) => ({ ...r, details: r.details ? JSON.parse(r.details) : null }));
+        return before
+            ? db.all('SELECT * FROM audit_log WHERE id < ? ORDER BY id DESC LIMIT ?', before, limit)
+            : db.all('SELECT * FROM audit_log ORDER BY id DESC LIMIT ?', limit);
     }
 
     return { log, list, actorOf };

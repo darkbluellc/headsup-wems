@@ -81,6 +81,9 @@ label.check { display: flex; align-items: center; gap: 0.5rem; font-weight: 400;
 .datebar { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.8rem; flex-wrap: wrap; }
 .datebar h2 { font-size: 1.05rem; flex: 1 1 auto; }
 .datebar input[type="date"] { width: auto; }
+.datebar .days { display: flex; gap: 0.35rem; overflow-x: auto; flex: 1 1 100%; padding-bottom: 0.2rem; -webkit-overflow-scrolling: touch; }
+.datebar .days button { flex: 0 0 auto; }
+@media (max-width: 560px) { .datebar h2 { flex-basis: 100%; } }
 .unit-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 0.8rem; }
 .section-title { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 1rem 0 0.4rem; }
 .unit-card { padding: 0; overflow: hidden; }
@@ -94,6 +97,11 @@ label.check { display: flex; align-items: center; gap: 0.5rem; font-weight: 400;
 .slot { display: flex; width: 100%; justify-content: space-between; text-align: left; margin-top: 0.3rem; font-weight: 500; }
 .slot.open { color: var(--open); border-style: dashed; border-color: #dcb1ae; font-weight: 700; }
 .slot .edit { color: var(--muted); font-weight: 400; font-size: 0.82rem; }
+.slot.fixed { border: 1px solid var(--line, #d9dde3); border-radius: 0.5rem; padding: 0.45rem 0.7rem; background: #f6f7f9; }
+.bad-text { color: var(--danger); font-weight: 500; }
+.time-input { font-variant-numeric: tabular-nums; min-width: 4.5rem; }
+.time-input:invalid { border-color: var(--danger); }
+button.linkish { background: none; border: 0; padding: 0; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; min-height: 0; }
 .unit-note { color: #1849ba; font-weight: 500; font-size: 0.92rem; margin-top: 0.5rem; }
 .unit-actions { display: flex; gap: 0.4rem; margin-top: 0.6rem; flex-wrap: wrap; }
 .down-banner { color: #7a7777; font-weight: 800; padding: 0.8rem 0 0.3rem; }
