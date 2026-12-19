@@ -7,6 +7,8 @@
   --rule: rgba(33, 37, 41, 0.25);
   --header-bg: #333333;
   --header-fg: #fafafa;
+  --header-dim: #a4a4a4;
+  --accent: inherit;
   --open: #a01818;
   --down: #7a7777;
   --note: #1849ba;
@@ -55,8 +57,12 @@ body {
 }
 #header .brand { display: flex; align-items: baseline; min-width: 0; }
 #logo { height: 1.9rem; max-width: 9rem; object-fit: contain; align-self: center; margin-right: 0.7rem; }
-#location { font-size: 0.8em; color: #a4a4a4; margin-left: 0.9rem; }
+#location { font-size: 0.8em; color: var(--header-dim); margin-left: 0.9rem; }
 #time { margin-left: 1.3rem; color: #ddd; font-variant-numeric: tabular-nums; }
+/* On a holiday an admin ticked in Settings, screen.js sets that holiday's colors (header,
+   page tint, panel titles) and this ribbon of its colors runs under the header. */
+body.holiday #header { border-bottom: 0.34rem solid transparent; border-image: var(--ribbon) 1; }
+body.holiday #time { color: var(--header-fg); }
 
 #display { padding: 0.6rem 1rem 0; display: flex; flex-direction: column; min-height: 0; }
 .row-units { display: flex; flex: 1 1 auto; padding: 0.3rem 0; }
@@ -102,7 +108,7 @@ body {
 }
 #footer section { flex: 1 1 0; min-width: 0; }
 #footer section + section { border-left: 1px solid var(--rule); padding-left: 1rem; }
-#footer h1 { margin: 0 0 0.2rem; font-size: 1.05rem; font-weight: 700; }
+#footer h1 { margin: 0 0 0.2rem; font-size: 1.05rem; font-weight: 700; color: var(--accent); }
 #notes-body p { margin: 0; padding: 0.2rem 0; font-size: 0.95rem; border-bottom: 1px solid rgba(128, 128, 128, 0.2); }
 #notes-body p:last-child { border-bottom: 0; }
 /* Station notes get a marker so they read apart from the agency-wide ones. */

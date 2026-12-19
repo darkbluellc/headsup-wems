@@ -2,6 +2,8 @@
 import { fmtRange, groupSlots } from './common.mjs';
 
 const token = location.pathname.split('/').filter(Boolean).pop();
+// ?holiday=<key> on the address shows that holiday's colors now, to try one out.
+const previewHoliday = new URLSearchParams(location.search).get('holiday');
 const CACHE_KEY = `headsup:screen:${token.slice(0, 8)}`;
 const $ = (id) => document.getElementById(id);
 
@@ -138,12 +140,36 @@ function applyTheme() {
         for (const c of dark.changes || []) if (c.at <= t) isDark = c.dark;
     }
     document.body.classList.toggle('dark', isDark);
+    applyHoliday(isDark);
+}
+
+// Holiday colors: the server names the holiday that is on and until when. They are set
+// over the light or dark colors, and dropped once that time passes, connected or not.
+let holidayVars = [];
+function applyHoliday(isDark) {
+    const h = data.screen.holiday;
+    const on = h && h.active && (!h.changeAt || now().getTime() < h.changeAt) ? h.active : null;
+    const vars = on ? on.vars[isDark ? 'dark' : 'light'] : {};
+    const style = document.body.style;
+    for (const name of holidayVars) if (!(name in vars)) style.removeProperty(name);
+    for (const [name, value] of Object.entries(vars)) if (style.getPropertyValue(name) !== value) style.setProperty(name, value);
+    holidayVars = Object.keys(vars);
+    document.body.classList.toggle('holiday', Boolean(on));
+    if (on) document.body.dataset.holiday = on.key;
+    else delete document.body.dataset.holiday;
 }
 
 let refreshedFor = null;
+let holidayCheckedFor = null;
 function tickClock() {
     const t = now();
     applyTheme();
+    // A holiday starts or ends: ask the server what to show now.
+    const holidayDue = data && data.screen.holiday && data.screen.holiday.changeAt;
+    if (holidayDue && t >= holidayDue && holidayCheckedFor !== holidayDue) {
+        holidayCheckedFor = holidayDue;
+        load();
+    }
     // The server says when the board is next due to change by itself (a unit's day rolls
     // over, or a carried-over shift ends); fetch a fresh one then.
     const due = data && data.board.refreshAt;
@@ -177,7 +203,8 @@ async function load() {
     }
     loading = (async () => {
         try {
-            const res = await fetch(`/api/screen/${encodeURIComponent(token)}/board`, { cache: 'no-store' });
+            const query = previewHoliday ? `?holiday=${encodeURIComponent(previewHoliday)}` : '';
+            const res = await fetch(`/api/screen/${encodeURIComponent(token)}/board${query}`, { cache: 'no-store' });
             if (res.status === 404) return revoked();
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             const sent = Date.now();

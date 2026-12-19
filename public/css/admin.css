@@ -39,6 +39,9 @@ table.list tr.inactive td { color: var(--muted); }
 
 .perm-list { display: grid; gap: 0.35rem; }
 .subform { border-left: 3px solid var(--line); padding: 0.2rem 0 0.2rem 0.9rem; margin: 0.6rem 0 0.9rem; }
+.holiday-row { display: flex; align-items: center; gap: 0.6rem; padding: 0.45rem 0; border-top: 1px solid #eef0f3; cursor: pointer; }
+.holiday-swatch { display: flex; align-items: flex-end; flex: none; width: 3.4rem; height: 1.7rem; border-radius: 5px; overflow: hidden; }
+.holiday-swatch i { flex: 1; height: 0.45rem; }
 .logo-row { display: flex; align-items: center; gap: 0.6rem; padding: 0.45rem 0; border-top: 1px solid #eef0f3; }
 /* Logos sit on the board's dark header, so preview them on the same color. */
 .logo-thumb { background: #333; border-radius: 6px; padding: 0.25rem 0.45rem; display: inline-flex; align-items: center; flex: none; }

@@ -16,6 +16,7 @@ const auditService = require('./services/audit');
 const feedService = require('./services/feeds');
 const logoService = require('./services/logos');
 const sunService = require('./services/sun');
+const holidayService = require('./services/holidays');
 const weatherService = require('./services/weather');
 const sessionStore = require('./auth/sessions');
 const userService = require('./auth/users');
@@ -45,6 +46,7 @@ async function createApp(config, { db: givenDb, startBackground = true, fetchImp
     const screens = screenService(db);
     const logos = logoService(db, settings);
     const sun = sunService(settings, config.darkMode);
+    const holidays = holidayService(settings);
     const drivers = driverService(db, { driverFile: path.join(ROOT, 'driver', 'headsup_driver.py') });
     const audit = auditService(db);
     const sessions = sessionStore(db, config);
@@ -72,7 +74,7 @@ async function createApp(config, { db: givenDb, startBackground = true, fetchImp
     const weather = weatherService(settings, { userAgent: config.weatherUserAgent, onChange: realtime.weatherChanged });
 
     const today = () => time.boardDate(new Date(), settings.get('board_rollover'));
-    const ctx = { config, db, settings, board, screens, drivers, audit, sessions, users, auth, qr, oidc, realtime, weather, feeds, logos, sun, today, baseUrl };
+    const ctx = { config, db, settings, board, screens, drivers, audit, sessions, users, auth, qr, oidc, realtime, weather, feeds, logos, sun, holidays, today, baseUrl };
 
     // ---- common middleware ----
     app.use((req, res, next) => {

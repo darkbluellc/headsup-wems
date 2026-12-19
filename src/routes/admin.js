@@ -15,7 +15,7 @@ const idOf = (req) => {
 // Admin API. Every route is gated by a permission, never by "is admin", so roles (and later
 // Keycloak-mapped roles) decide who can do what.
 module.exports = function adminRoutes(ctx) {
-    const { db, auth, audit, realtime, screens, drivers, settings, weather, feeds, logos, baseUrl, config, oidc } = ctx;
+    const { db, auth, audit, realtime, screens, drivers, settings, weather, feeds, logos, baseUrl, config, oidc, holidays } = ctx;
     const r = express.Router();
     r.use(auth.requireUser);
     const perm = auth.requirePerm;
@@ -590,6 +590,15 @@ module.exports = function adminRoutes(ctx) {
 
     // ---------- settings & audit ----------
     r.get('/settings', perm('settings.manage'), (req, res) => res.json(settings.public()));
+    // The holidays to pick from, with their colors and next dates. previewUrl opens a real
+    // screen in a holiday's colors, for those allowed to see screen links.
+    r.get('/holidays', perm('settings.manage'), async (req, res) => {
+        const screen = canSeeTokens(req) ? await db.get('SELECT token FROM screens WHERE active ORDER BY id LIMIT 1') : null;
+        res.json(holidays.list().map((h) => ({
+            ...h, previewUrl: screen ? `/s/${screen.token}?holiday=${h.key}` : null,
+        })));
+    });
+
     r.patch('/settings', perm('settings.manage'), async (req, res) => {
         const body = req.body || {};
         if (body.logo_id && !await logos.meta(Number(body.logo_id))) throw bad('That logo no longer exists');

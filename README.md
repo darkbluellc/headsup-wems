@@ -32,6 +32,13 @@ drive the TVs and report their health back.
   times, including a different number of shifts (one on two 12-hour shifts beside one on
   three 8-hour shifts). Any single day can then be changed on the board (different times
   for one person, extra people, a swapped vehicle, unit down) without touching the standard.
+- **Holiday colors**: an admin can tick holidays in Settings (New Year's, Lunar New Year,
+  Valentine's Day, Mardi Gras, St. Patrick's Day, Easter, Patriots' Day, EMS Week,
+  Memorial Day, Pride Month, Juneteenth, Independence Day, Halloween, Veterans Day,
+  Thanksgiving, Hanukkah, Christmas, Kwanzaa). On those days every screen takes the
+  holiday's colors by itself: the header, a ribbon under it, a light tint and the panel
+  titles. None are on until ticked. Add `?holiday=halloween` (or use Preview in Settings)
+  to a screen's address to see one any day.
 - **Saved names**: every name put on the board is remembered and offered as a one-tap
   suggestion. Admins can add, fix and remove names.
 - **Units filled from an on-call schedule**: a unit (for example Medical Director) can

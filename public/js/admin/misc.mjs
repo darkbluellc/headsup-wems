@@ -206,8 +206,21 @@ function PersonModal({ person, close, done }) {
 export function SettingsPage() {
     const [f, setF] = useState(null);
     const [logos, reloadLogos] = useLoad(() => api('GET', '/api/admin/logos'));
+    const [holidays, reloadHolidays] = useLoad(() => api('GET', '/api/admin/holidays'));
     useLoad(async () => setF(await api('GET', '/api/admin/settings')));
-    if (!f || !logos) return null;
+    if (!f || !logos || !holidays) return null;
+    const picked = new Set(f.holiday_themes ? f.holiday_themes.split(',') : []);
+    const pickHolidays = (keys) => setF({ ...f, holiday_themes: holidays.map((h) => h.key).filter((k) => keys.has(k)).join(',') });
+    const toggleHoliday = (key) => {
+        const next = new Set(picked);
+        if (!next.delete(key)) next.add(key);
+        pickHolidays(next);
+    };
+    const saveHolidays = () => act(async () => {
+        const saved = await api('PATCH', '/api/admin/settings', { holiday_themes: f.holiday_themes });
+        setF({ ...f, holiday_themes: saved.holiday_themes });
+        await reloadHolidays();
+    }, 'Holiday colors saved');
     const setAgencyLogo = (id) => act(async () => {
         setF(await api('PATCH', '/api/admin/settings', { logo_id: id ? String(id) : '' }));
         await reloadLogos();
@@ -256,7 +269,41 @@ export function SettingsPage() {
                     <button class="small danger" onClick=${() => removeLogo(l)}>Delete</button>
                 </div>`)}
             ${!logos.length && html`<div class="empty-state">No logos yet.</div>`}
+        </div>
+        <div class="card" style="max-width:560px;margin-top:1rem">
+            <div class="row">
+                <h3 class="grow" style="font-size:1.05rem">Holiday colors</h3>
+                <button class="small" onClick=${() => pickHolidays(new Set(holidays.map((h) => h.key)))}>All</button>
+                <button class="small" onClick=${() => pickHolidays(new Set())}>None</button>
+            </div>
+            <p class="hint" style="margin-bottom:0.7rem">On the holidays ticked here, every screen takes that holiday's colors by itself for
+                the day: the header, a ribbon under it, a light tint behind the board and the panel titles. Names, times, OPEN and DOWN
+                keep their usual colors. None are on until you tick them.</p>
+            ${holidays.map((h) => html`
+                <label class="holiday-row" key=${h.key}>
+                    <input type="checkbox" checked=${picked.has(h.key)} onChange=${() => toggleHoliday(h.key)} />
+                    <span class="holiday-swatch" style=${`background:${h.header}`} aria-hidden="true">
+                        ${h.ribbon.map((c, i) => html`<i key=${i} style=${`background:${c}`}></i>`)}
+                    </span>
+                    <span class="grow">
+                        <b>${h.name}</b> ${h.showingNow && html`<span class="pill ok">On screens now</span>`}
+                        <span class="hint" style="display:block;margin:0">${h.when}${h.next ? ` · next ${holidayDates(h.next)}` : ''}</span>
+                    </span>
+                    ${h.previewUrl && html`<a class="small" href=${h.previewUrl} target="_blank" rel="noopener"
+                        aria-label=${`Preview ${h.name} colors on a screen`}>Preview</a>`}
+                </label>`)}
+            <div class="row end" style="margin-top:1rem"><button class="primary" onClick=${saveHolidays}>Save holiday colors</button></div>
         </div>`;
+}
+
+// When a holiday next falls: "Sat, Oct 31" or "Dec 4 – Dec 12".
+function holidayDates({ from, to }) {
+    const day = (ms, weekday) => new Date(ms).toLocaleDateString(undefined, { ...(weekday ? { weekday: 'short' } : {}), month: 'short', day: 'numeric' });
+    const first = new Date(from);
+    const last = new Date(to - 1);
+    const oneDay = first.toDateString() === last.toDateString();
+    const year = first.getFullYear() !== new Date().getFullYear() ? `, ${first.getFullYear()}` : '';
+    return oneDay ? `${day(from, true)}${year}` : `${day(from)} – ${day(to - 1)}${year}`;
 }
 
 // ---------- audit log ----------

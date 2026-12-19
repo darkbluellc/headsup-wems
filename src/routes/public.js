@@ -5,7 +5,7 @@ const time = require('../time');
 
 // Routes for screens, QR/board editors and Pi drivers.
 module.exports = function publicRoutes(app, ctx) {
-    const { db, board, screens, drivers, audit, settings, auth, realtime, weather, logos, sun, sessions, today, config } = ctx;
+    const { db, board, screens, drivers, audit, settings, auth, realtime, weather, logos, sun, holidays, sessions, today, config } = ctx;
 
     const screenFromBearer = async (req) => {
         const m = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '');
@@ -27,6 +27,9 @@ module.exports = function publicRoutes(app, ctx) {
                 // 'light' or 'dark' is forced; 'auto' follows the dark schedule below.
                 theme: s.theme,
                 dark: sun.schedule(now),
+                // Holiday colors, when one an admin ticked is on. ?holiday=<key> on the
+                // screen's address shows any of them, to try one out.
+                holiday: holidays.forScreen(now, typeof req.query.holiday === 'string' ? req.query.holiday : null),
                 logoUrl: await logos.forScreen(s),
                 showQr: s.show_qr,
                 showWeather: s.show_weather,

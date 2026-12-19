@@ -1,6 +1,7 @@
 'use strict';
 
 const { isTime } = require('../time');
+const { cleanKeys } = require('./holidays');
 
 // Settings admins can change in the UI. app_secret is internal and never exposed.
 const EDITABLE = {
@@ -15,6 +16,8 @@ const EDITABLE = {
     weather_lon: (v) => (v === '' || (Number(v) >= -180 && Number(v) <= 180) ? String(v).trim() : null),
     // The agency-wide logo ('' = none). The id is checked by the route that sets it.
     logo_id: (v) => (v === '' || /^\d+$/.test(String(v)) ? String(v) : null),
+    // The holidays whose colors screens take on, as a comma-separated list ('' = none).
+    holiday_themes: (v) => cleanKeys(v).join(','),
 };
 
 // Settings are read constantly and change rarely, so they are kept in memory; reads are
