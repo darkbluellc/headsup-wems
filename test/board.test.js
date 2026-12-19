@@ -227,6 +227,22 @@ test('a unit put up for one day shows that day, and stays while its overnight sh
     await assert.rejects(board.addSlot('2026-12-17', detail.id, { start: '10:00', end: '14:00' }), /Unit not found/);
 });
 
+test('saved names are matched to what is typed, even from a long list', async () => {
+    const { matchNames } = await import('../public/js/common.mjs');
+    const people = ['Rivera, Alex', 'Chen, Morgan', 'Okafor, Sam', 'Alexander, Kim', 'Morgan, Riley', 'Samuels, Ali',
+        ...Array.from({ length: 200 }, (_, i) => `Filler${i}, Person`)];
+    assert.deepEqual(matchNames(people, 'al'), ['Rivera, Alex', 'Alexander, Kim', 'Samuels, Ali'], 'last or first name starting with it');
+    assert.deepEqual(matchNames(people, 'MORG'), ['Chen, Morgan', 'Morgan, Riley']);
+    assert.deepEqual(matchNames(people, 'ive'), ['Rivera, Alex'], 'then names that contain it');
+    assert.deepEqual(matchNames(people, 'okafor, sam'), [], 'a name typed in full is not offered again');
+    assert.deepEqual(matchNames(people, 'zzz'), []);
+    assert.equal(matchNames(people, '').length, 50, 'nothing typed: the most used, capped');
+    assert.equal(matchNames(people, '')[0], 'Rivera, Alex');
+    assert.equal(matchNames(people, 'filler').length, 50);
+    assert.deepEqual(matchNames(people, 'filler19'), ['Filler19, Person', 'Filler190, Person', 'Filler191, Person', 'Filler192, Person',
+        'Filler193, Person', 'Filler194, Person', 'Filler195, Person', 'Filler196, Person', 'Filler197, Person', 'Filler198, Person', 'Filler199, Person']);
+});
+
 test('screens show agency-wide notes plus the notes for their own station', async (t) => {
     const { db, board } = await setup(t);
     const loc = async (name) => (await db.run('INSERT INTO locations (name) VALUES (?) RETURNING id', name)).rows[0].id;

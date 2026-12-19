@@ -69,6 +69,25 @@ export function groupSlots(slots) {
     return groups;
 }
 
+// Saved names to offer for what has been typed: names where the whole name or one of its
+// parts (last or first) starts with it come first, then names that contain it. A name
+// typed in full is not offered again. With nothing typed: the list as given (most used
+// first). `people` can be hundreds of names; at most `max` come back.
+export function matchNames(people, typed, max = 50) {
+    const q = String(typed ?? '').trim().toLowerCase();
+    if (!q) return people.slice(0, max);
+    const starts = [];
+    const contains = [];
+    for (const p of people) {
+        const l = p.toLowerCase();
+        if (l === q) continue;
+        if (l.startsWith(q) || l.split(/[\s,]+/).some((part) => part.startsWith(q))) starts.push(p);
+        else if (l.includes(q)) contains.push(p);
+        if (starts.length >= max) break;
+    }
+    return [...starts, ...contains].slice(0, max);
+}
+
 export async function api(method, url, body) {
     const res = await fetch(url, {
         method,

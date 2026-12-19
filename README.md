@@ -51,8 +51,9 @@ drive the TVs and report their health back.
   holiday's colors by itself: the header, a ribbon under it, a light tint and the panel
   titles. None are on until ticked. Add `?holiday=halloween` (or use Preview in Settings)
   to a screen's address to see one any day.
-- **Saved names**: every name put on the board is remembered and offered as a one-tap
-  suggestion. Admins can add, fix and remove names.
+- **Saved names**: every name put on the board is remembered. Typing in the Name box
+  drops down the saved names that match (last or first name), so it stays usable with
+  hundreds of names. Admins can add, fix and remove names.
 - **Units filled from an on-call schedule**: a unit (for example Medical Director) can
   take its crew from a URL instead of standard shifts. The server asks the URL who is on
   right now every 5 minutes, sending the unit's key in an `x-api-key` header, and pushes

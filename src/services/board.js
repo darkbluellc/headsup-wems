@@ -408,7 +408,7 @@ module.exports = function boardService(db, settings, feeds = null) {
 
     const isOneOff = async (unitId) => Boolean(await db.get('SELECT 1 FROM units WHERE id = ? AND one_off_date IS NOT NULL', unitId));
 
-    // The saved roster, most-used first, for quick-tap suggestions on the edit page.
+    // The saved roster, most-used first, for the name suggestions on the edit page.
     async function roster() {
         return (await db.all('SELECT name FROM people ORDER BY use_count DESC, name LIMIT 2000')).map((r) => r.name);
     }

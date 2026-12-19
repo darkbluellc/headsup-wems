@@ -161,7 +161,7 @@ export function PeoplePage() {
         && act(() => api('DELETE', `/api/admin/people/${p.id}`)).then(reload);
     return html`
         <${PageHead} title="People"
-            intro="Saved crew names. Any name entered on the board is saved here and offered as a one-tap suggestion next time. Fix spellings or remove people who have left.">
+            intro="Saved crew names. Any name entered on the board is saved here and offered in a dropdown as people type it next time. Fix spellings or remove people who have left.">
             <input style="width:14rem" type="search" placeholder="Search names" aria-label="Search names" value=${filter} onInput=${(e) => setFilter(e.target.value)} />
             <button class="primary" onClick=${() => setModal({})}>Add people</button>
         <//>

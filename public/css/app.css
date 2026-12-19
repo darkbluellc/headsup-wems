@@ -109,5 +109,12 @@ button.linkish { background: none; border: 0; padding: 0; color: inherit; font: 
 .unit-actions { display: flex; gap: 0.4rem; margin-top: 0.6rem; flex-wrap: wrap; }
 .down-banner { color: #7a7777; font-weight: 800; padding: 0.8rem 0 0.3rem; }
 .countdown { font-variant-numeric: tabular-nums; }
+/* The saved-names dropdown under the Name box. It sits in the flow of the sheet, so it is
+   never cut off on a phone; about five names show and the rest scroll. */
+.name-list { list-style: none; margin: 0.3rem 0 0; padding: 0.25rem; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--card); max-height: 13.4rem; overflow-y: auto; box-shadow: 0 4px 14px rgba(16, 24, 40, 0.08); }
+.name-list li { padding: 0.55rem 0.7rem; border-radius: 7px; cursor: pointer; min-height: 40px; display: flex; align-items: center; white-space: pre-wrap; }
+.name-list li:hover, .name-list li.active { background: #eef3fb; }
+.name-list li b { font-weight: 700; }
 .chips { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.5rem; }
 .chip { border-radius: 999px; padding: 0.35rem 0.8rem; min-height: 36px; background: #eef3fb; border-color: #cfdcf2; color: #17458f; font-weight: 500; }

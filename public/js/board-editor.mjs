@@ -1,5 +1,5 @@
 import { html, useState, useEffect, useCallback, useRef } from '/vendor/htm-preact.mjs';
-import { api, fmtRange, groupSlots, addDays, longDate, parseDate, fmtDateTime } from './common.mjs';
+import { api, fmtRange, groupSlots, addDays, longDate, parseDate, fmtDateTime, matchNames } from './common.mjs';
 import { TimeInput } from './time-input.mjs';
 
 // The board editor used by both the QR edit page and the admin Board tab.
@@ -191,21 +191,65 @@ function Sheet({ title, close, children }) {
         </div>`;
 }
 
-// Saved names to offer as quick-tap chips: the most used when nothing is typed, otherwise
-// names matching what has been typed (names starting with it first).
-function suggestNames(people, typed, max = 8) {
-    const q = typed.trim().toLowerCase();
-    if (!q) return people.slice(0, max);
-    const starts = [];
-    const contains = [];
-    for (const p of people) {
-        const l = p.toLowerCase();
-        if (l === q) continue;
-        if (l.startsWith(q) || l.split(/[\s,]+/).some((part) => part.startsWith(q))) starts.push(p);
-        else if (l.includes(q)) contains.push(p);
-        if (starts.length >= max) break;
-    }
-    return [...starts, ...contains].slice(0, max);
+// The Name box: type and the saved names that match drop down under it; tap one, or use
+// the arrow keys and Enter. With nothing typed it lists the most used names. Any name can
+// still be typed in full; it is saved for next time.
+function NameInput({ id, value, onChange, people }) {
+    const [open, setOpen] = useState(false);
+    const [active, setActive] = useState(-1);
+    const list = useRef(null);
+    const matches = open ? matchNames(people, value) : [];
+    const shown = matches.length > 0;
+    useEffect(() => {
+        const el = list.current && list.current.children[active];
+        if (el) el.scrollIntoView({ block: 'nearest' });
+    }, [active]);
+    const close = () => {
+        setOpen(false);
+        setActive(-1);
+    };
+    const pick = (name) => {
+        onChange(name);
+        close();
+    };
+    const onKeyDown = (e) => {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            if (!open) return setOpen(true);
+            if (!shown) return undefined;
+            const n = matches.length;
+            return setActive(e.key === 'ArrowDown' ? (active + 1) % n : (active <= 0 ? n - 1 : active - 1));
+        }
+        if (e.key === 'Enter' && shown && active >= 0) {
+            e.preventDefault(); // pick the name instead of saving the form
+            return pick(matches[active]);
+        }
+        if (e.key === 'Escape' && shown) {
+            e.stopPropagation(); // close the list, not the whole sheet
+            return close();
+        }
+        return undefined;
+    };
+    // The part of a name that matches what was typed, in bold.
+    const q = value.trim().toLowerCase();
+    const mark = (name) => {
+        const at = q ? name.toLowerCase().indexOf(q) : -1;
+        return at < 0 ? name : html`${name.slice(0, at)}<b>${name.slice(at, at + q.length)}</b>${name.slice(at + q.length)}`;
+    };
+    return html`
+        <div class="name-combo">
+            <input id=${id} value=${value} role="combobox" aria-autocomplete="list" aria-expanded=${shown}
+                aria-controls=${`${id}-list`} aria-activedescendant=${shown && active >= 0 ? `${id}-option-${active}` : undefined}
+                onInput=${(e) => { onChange(e.target.value); setOpen(true); setActive(-1); }}
+                onFocus=${() => setOpen(true)} onClick=${() => setOpen(true)} onBlur=${() => setTimeout(close, 150)} onKeyDown=${onKeyDown}
+                placeholder="Last, First — leave empty for OPEN" autocomplete="off" autocapitalize="words" maxlength="80" />
+            ${shown && html`
+                <ul id=${`${id}-list`} class="name-list" role="listbox" aria-label="Saved names" ref=${list}>
+                    ${matches.map((name, i) => html`
+                        <li key=${name} id=${`${id}-option-${i}`} role="option" aria-selected=${i === active} class=${i === active ? 'active' : ''}
+                            onMouseDown=${(e) => e.preventDefault()} onClick=${() => pick(name)}>${mark(name)}</li>`)}
+                </ul>`}
+        </div>`;
 }
 
 function SlotSheet({ unit, slot, defaults, people, actions, close }) {
@@ -223,19 +267,12 @@ function SlotSheet({ unit, slot, defaults, people, actions, close }) {
         if (!start || !end) return;
         go(() => actions.saveSlot(unit, slot, { person: person.trim() || null, start, end }));
     };
-    const suggestions = suggestNames(people, person);
     return html`
         <${Sheet} title=${`${unit.name} · ${slot ? fmtRange(slot.start, slot.end) : 'add person'}`} close=${close}>
             <form onSubmit=${save}>
                 <div class="field">
                     <label for="slot-person">Name</label>
-                    <input id="slot-person" value=${person} onInput=${(e) => setPerson(e.target.value)}
-                        placeholder="Last, First — leave empty for OPEN" autocomplete="off" autocapitalize="words" maxlength="80" />
-                    ${suggestions.length > 0 && html`
-                        <div class="chips" role="listbox" aria-label="Saved names">
-                            ${suggestions.map((p) => html`
-                                <button type="button" class="chip" role="option" key=${p} onClick=${() => setPerson(p)}>${p}</button>`)}
-                        </div>`}
+                    <${NameInput} id="slot-person" value=${person} onChange=${setPerson} people=${people} />
                 </div>
                 <div class="row">
                     <div class="field grow">
@@ -267,7 +304,9 @@ const NOTE_LENGTHS = [[0, 'Today only'], [1, 'Through tomorrow'], [6, 'For a wee
 function NotesPanel({ session, socket, fail }) {
     const [data, setData] = useState(null);
     const [adding, setAdding] = useState(false);
-    const load = useCallback(() => api('GET', '/api/notes').then(setData).catch(fail), [fail]);
+    // 403: an admin turned the option off while this page was open; the section just goes away.
+    const load = useCallback(() => api('GET', '/api/notes').then(setData)
+        .catch((err) => (err.status === 403 ? setData(null) : fail(err))), [fail]);
     useEffect(() => {
         load();
         socket.on('board:changed', load);
