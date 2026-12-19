@@ -203,6 +203,30 @@ test('one crew member on 12-hour shifts beside one on 8-hour shifts', async (t) 
         ['19:00-07:00:Rivera, Alex', '23:00-07:00:OPEN']);
 });
 
+test('a unit put up for one day shows that day, and stays while its overnight shift runs', async (t) => {
+    const { db, board, unitId, tpl } = await setup(t);
+    await tpl(unitId, 127, '06:00', '18:00', 1);
+    const spare = (await db.run('INSERT INTO units (name, kind, active) VALUES (?, ?, FALSE) RETURNING id', 'P9', 'als')).rows[0].id;
+    await db.run('INSERT INTO shift_templates (unit_id, days, start_time, end_time, seats) VALUES (?, 127, ?, ?, 1)', spare, '20:00', '08:00');
+    const live = async (...when) => (await board.getLiveBoard({ now: at(...when) })).units
+        .map((u) => `${u.name}@${u.date}: ${u.slots.map((s) => `${s.start}-${s.end}${s.carry ? ' carried' : ''}`).join(', ')}`);
+
+    assert.deepEqual(await live(2026, 12, 14, 12), ['P1@2026-12-14: 06:00-18:00']);
+    await board.showUnit(MON, spare);
+    assert.deepEqual(await live(2026, 12, 14, 12), ['P1@2026-12-14: 06:00-18:00', 'P9@2026-12-14: 20:00-08:00'],
+        'yesterday\'s standard overnight shift is not carried in: the unit was not up yesterday');
+    // After the day rolls over at 06:00 it is not up for Tuesday, but its crew is on until 08:00.
+    assert.deepEqual(await live(2026, 12, 15, 7), ['P1@2026-12-15: 06:00-18:00', 'P9@2026-12-14: 20:00-08:00 carried']);
+    assert.deepEqual(await live(2026, 12, 15, 9), ['P1@2026-12-15: 06:00-18:00']);
+
+    const detail = await board.addOneOffUnit('2026-12-16', { name: 'Detail 1' });
+    await board.addSlot('2026-12-16', detail.id, { start: '10:00', end: '14:00', person: 'Rivera, Alex' });
+    assert.deepEqual(await live(2026, 12, 15, 12), ['P1@2026-12-15: 06:00-18:00']);
+    assert.deepEqual(await live(2026, 12, 16, 12), ['P1@2026-12-16: 06:00-18:00', 'Detail 1@2026-12-16: 10:00-14:00']);
+    assert.deepEqual(await live(2026, 12, 17, 12), ['P1@2026-12-17: 06:00-18:00']);
+    await assert.rejects(board.addSlot('2026-12-17', detail.id, { start: '10:00', end: '14:00' }), /Unit not found/);
+});
+
 test('screens show agency-wide notes plus the notes for their own station', async (t) => {
     const { db, board } = await setup(t);
     const loc = async (name) => (await db.run('INSERT INTO locations (name) VALUES (?) RETURNING id', name)).rows[0].id;

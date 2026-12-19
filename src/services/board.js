@@ -9,15 +9,24 @@ class BoardError extends Error {
     }
 }
 
+const UNIT_KINDS = ['als', 'bls', 'command', 'other'];
+
 function cleanPerson(p) {
     if (p === null || p === undefined) return null;
     const s = String(p).replace(/\s+/g, ' ').trim().slice(0, 80);
     return s || null;
 }
 
+// Units on the board every day (active), plus those put up for one of the given days: a
+// hidden unit shown for a day, or a one-off unit made up for it (day_units.shown).
 const UNITS_SQL = `SELECT u.*, v.number AS default_vehicle_number
                    FROM units u LEFT JOIN vehicles v ON v.id = u.default_vehicle_id
-                   WHERE u.active`;
+                   WHERE u.active OR EXISTS (SELECT 1 FROM day_units d
+                                             WHERE d.unit_id = u.id AND d.shown AND d.date = ANY(?::text[]))`;
+
+function cleanUnitName(name) {
+    return String(name ?? '').replace(/\s+/g, ' ').trim().slice(0, 30);
+}
 
 module.exports = function boardService(db, settings, feeds = null) {
     // When a unit's day begins: its own setting, or the agency default.
@@ -56,10 +65,14 @@ module.exports = function boardService(db, settings, feeds = null) {
             .map((x) => x.s);
     }
 
-    async function loadUnits(unitIds) {
+    // `unitIds` limits the units to a screen's chosen ones; a one-off unit is on every screen.
+    async function loadUnits(unitIds, dates = []) {
         const allow = unitIds ? new Set(unitIds) : null;
-        return (await db.all(UNITS_SQL)).filter((u) => !allow || allow.has(u.id));
+        return (await db.all(UNITS_SQL, dates)).filter((u) => !allow || allow.has(u.id) || u.one_off_date);
     }
+
+    // Why a unit that is not on the board every day is on it: 'hidden' or 'one_off'.
+    const dayOnly = (u) => (u.active ? null : (u.one_off_date ? 'one_off' : 'hidden'));
 
     // Everything stored for a set of dates, grouped for quick lookup.
     async function loadDays(dates) {
@@ -106,6 +119,7 @@ module.exports = function boardService(db, settings, feeds = null) {
             sort: u.sort,
             dayStart: dayStartOf(u),
             feed: isFeed(u),
+            dayOnly: dayOnly(u),
             ...day,
             ...extra,
         };
@@ -129,12 +143,15 @@ module.exports = function boardService(db, settings, feeds = null) {
 
     // The board for one date, as the edit pages show it.
     async function getBoard(dateStr, { unitIds = null, now = Date.now() } = {}) {
-        const [units, templates, sections, days] = await Promise.all([
-            loadUnits(unitIds),
+        const [units, templates, sections, days, hidden] = await Promise.all([
+            loadUnits(unitIds, [dateStr]),
             db.all('SELECT * FROM shift_templates ORDER BY sort, start_time, id'),
             db.all('SELECT * FROM sections ORDER BY sort, id'),
             loadDays([dateStr]),
+            db.all(`SELECT id, name, kind FROM units
+                    WHERE NOT active AND one_off_date IS NULL AND feed_url IS NULL ORDER BY sort, name`),
         ]);
+        const onBoard = new Set(units.map((u) => u.id));
         const out = units.map((u) => {
             const day = unitDay(u, dateStr, days, templates);
             if (!isFeed(u)) return present(u, day);
@@ -148,6 +165,8 @@ module.exports = function boardService(db, settings, feeds = null) {
             rollover: settings.get('board_rollover'),
             sections: sections.map((s) => ({ id: s.id, name: s.name })),
             units: arrange(out, sections),
+            // Hidden units that could be put on this day's board.
+            hiddenUnits: hidden.filter((u) => !onBoard.has(u.id) && (!unitIds || unitIds.includes(u.id))),
         };
     }
 
@@ -155,12 +174,13 @@ module.exports = function boardService(db, settings, feeds = null) {
     // their day at different times), and a shift from the previous day that has not ended
     // yet stays until it does.
     async function getLiveBoard({ unitIds = null, locationId = null, now = Date.now() } = {}) {
-        const units = await loadUnits(unitIds);
         const nowDate = new Date(now);
+        const calendarDate = formatDate(nowDate);
+        // A unit's board day is today or yesterday, and its day before may still be running.
+        const units = await loadUnits(unitIds, [calendarDate, addDays(calendarDate, -1), addDays(calendarDate, -2)]);
         const dateOf = new Map(units.map((u) => [u.id, boardDate(nowDate, dayStartOf(u))]));
         const dates = new Set();
         for (const d of dateOf.values()) dates.add(d).add(addDays(d, -1));
-        const calendarDate = formatDate(nowDate);
         const [templates, sections, days, announcements] = await Promise.all([
             db.all('SELECT * FROM shift_templates ORDER BY sort, start_time, id'),
             db.all('SELECT * FROM sections ORDER BY sort, id'),
@@ -175,6 +195,10 @@ module.exports = function boardService(db, settings, feeds = null) {
         const out = units.map((u) => {
             const date = dateOf.get(u.id);
             const dayStart = dayStartOf(u);
+            const prevDate = addDays(date, -1);
+            // A unit that is on the board for single days only counts on the days it was put up.
+            const shown = (d) => u.active || Boolean((days.dayUnit(d, u.id) || {}).shown);
+            if (!shown(date) && !shown(prevDate)) return null;
             refreshAt = Math.min(refreshAt, dayStartAt(addDays(date, 1), dayStart));
             const day = unitDay(u, date, days, templates);
             if (isFeed(u)) {
@@ -182,13 +206,15 @@ module.exports = function boardService(db, settings, feeds = null) {
                 for (const s of fed.slots) refreshAt = Math.min(refreshAt, s.endAt);
                 return present(u, day, { date, ...fed });
             }
-            const prev = unitDay(u, addDays(date, -1), days, templates);
-            const carried = prev.status === 'down' ? [] : prev.slots
+            const prev = unitDay(u, prevDate, days, templates);
+            const carried = !shown(prevDate) || prev.status === 'down' ? [] : prev.slots
                 .filter((s) => s.endAt > now)
                 .map((s) => ({ ...s, key: `c${s.key}`, carry: true }));
             for (const s of carried) refreshAt = Math.min(refreshAt, s.endAt);
-            return present(u, day, { date, slots: [...carried, ...day.slots] });
-        });
+            if (shown(date)) return present(u, day, { date, slots: [...carried, ...day.slots] });
+            // Put up yesterday only: it stays while a shift from then is still running.
+            return carried.length ? present(u, prev, { date: prevDate, slots: carried }) : null;
+        }).filter(Boolean);
 
         return {
             date: boardDate(nowDate, settings.get('board_rollover')),
@@ -220,9 +246,12 @@ module.exports = function boardService(db, settings, feeds = null) {
         return min;
     }
 
-    async function requireUnit(unitId, { editable = false } = {}) {
+    // The unit, if it is on the board for that day: always, or put up for the day.
+    async function requireUnit(unitId, dateStr, { editable = false } = {}) {
         const u = await db.get('SELECT * FROM units WHERE id = ?', unitId);
-        if (!u || !u.active) throw new BoardError(404, 'Unit not found');
+        const onBoard = u && (u.active
+            || await db.get('SELECT 1 FROM day_units WHERE date = ? AND unit_id = ? AND shown', dateStr, unitId));
+        if (!onBoard) throw new BoardError(404, 'Unit not found');
         if (editable && isFeed(u)) throw new BoardError(409, `${u.name} is filled automatically from its schedule feed`);
         return u;
     }
@@ -267,7 +296,7 @@ module.exports = function boardService(db, settings, feeds = null) {
     }
 
     const updateSlot = (dateStr, unitId, key, patch) => db.tx(async () => {
-        const unit = await requireUnit(unitId, { editable: true });
+        const unit = await requireUnit(unitId, dateStr, { editable: true });
         const slot = await resolveSlot(dateStr, unit, key);
         const next = {
             start: patch.start ?? slot.start_time,
@@ -283,7 +312,7 @@ module.exports = function boardService(db, settings, feeds = null) {
     });
 
     const addSlot = (dateStr, unitId, { start, end, person }) => db.tx(async () => {
-        const unit = await requireUnit(unitId, { editable: true });
+        const unit = await requireUnit(unitId, dateStr, { editable: true });
         checkTimes(start, end);
         await materialize(dateStr, unit);
         const name = cleanPerson(person);
@@ -295,14 +324,14 @@ module.exports = function boardService(db, settings, feeds = null) {
     });
 
     const removeSlot = (dateStr, unitId, key) => db.tx(async () => {
-        const unit = await requireUnit(unitId, { editable: true });
+        const unit = await requireUnit(unitId, dateStr, { editable: true });
         const slot = await resolveSlot(dateStr, unit, key);
         await db.run('DELETE FROM day_slots WHERE id = ?', slot.id);
         return { start: slot.start_time, end: slot.end_time, person: slot.person };
     });
 
     const updateUnitDay = (dateStr, unitId, patch) => db.tx(async () => {
-        await requireUnit(unitId);
+        await requireUnit(unitId, dateStr);
         await db.run('INSERT INTO day_units (date, unit_id) VALUES (?, ?) ON CONFLICT (date, unit_id) DO NOTHING', dateStr, unitId);
         const before = await db.get('SELECT * FROM day_units WHERE date = ? AND unit_id = ? FOR UPDATE', dateStr, unitId);
         const next = { status: before.status, vehicle_id: before.vehicle_id, note: before.note };
@@ -325,10 +354,59 @@ module.exports = function boardService(db, settings, feeds = null) {
     });
 
     const resetUnitDay = (dateStr, unitId) => db.tx(async () => {
-        await requireUnit(unitId);
+        const unit = await requireUnit(unitId, dateStr);
         await db.run('DELETE FROM day_slots WHERE date = ? AND unit_id = ?', dateStr, unitId);
         await db.run('DELETE FROM day_units WHERE date = ? AND unit_id = ?', dateStr, unitId);
+        // A unit put up for this day stays up; only its crew and details go back to standard.
+        if (!unit.active) {
+            await db.run('INSERT INTO day_units (date, unit_id, shown, materialized) VALUES (?, ?, TRUE, ?)',
+                dateStr, unitId, Boolean(unit.one_off_date));
+        }
     });
+
+    // Puts a hidden unit on the board for one day, with its standard shifts for that day.
+    const showUnit = (dateStr, unitId) => db.tx(async () => {
+        const u = await db.get('SELECT * FROM units WHERE id = ?', unitId);
+        if (!u || u.one_off_date) throw new BoardError(404, 'Unit not found');
+        if (u.active) throw new BoardError(409, `${u.name} is already on the board every day`);
+        if (isFeed(u)) throw new BoardError(409, `${u.name} is filled from a schedule feed and cannot be added for a day`);
+        await db.run(`INSERT INTO day_units (date, unit_id, shown) VALUES (?, ?, TRUE)
+                      ON CONFLICT (date, unit_id) DO UPDATE SET shown = TRUE, updated_at = unixepoch()`, dateStr, unitId);
+        return { id: u.id, name: u.name };
+    });
+
+    // Makes up a unit for one day. It is not in the Units list, starts with no crew, and
+    // shows on every screen.
+    const addOneOffUnit = (dateStr, { name, kind, sectionId } = {}) => db.tx(async () => {
+        const clean = cleanUnitName(name);
+        if (!clean) throw new BoardError(400, 'Give the unit a name');
+        const same = await db.all('SELECT active, one_off_date FROM units WHERE lower(name) = lower(?)', clean);
+        if (same.some((u) => u.active)) throw new BoardError(409, `${clean} is already on the board`);
+        if (same.some((u) => !u.one_off_date)) throw new BoardError(409, `${clean} is a hidden unit. Add it from the list of hidden units instead.`);
+        if (same.some((u) => u.one_off_date === dateStr)) throw new BoardError(409, `${clean} was already added for this day`);
+        const section = sectionId ? await db.get('SELECT id FROM sections WHERE id = ?', Number(sectionId) || 0) : null;
+        if (sectionId && !section) throw new BoardError(400, 'Unknown board row');
+        const { s } = await db.get('SELECT COALESCE(MAX(sort), -1) + 1 AS s FROM units');
+        const { id } = (await db.run(`INSERT INTO units (name, kind, section_id, sort, active, one_off_date)
+                                      VALUES (?, ?, ?, ?, FALSE, ?) RETURNING id`,
+        clean, UNIT_KINDS.includes(kind) ? kind : 'other', section ? section.id : null, s, dateStr)).rows[0];
+        // Nothing to copy from standard shifts, so the day is its own from the start.
+        await db.run('INSERT INTO day_units (date, unit_id, shown, materialized) VALUES (?, ?, TRUE, TRUE)', dateStr, id);
+        return { id, name: clean };
+    });
+
+    // Takes a unit that was put up for a day off that day's board again. A hidden unit
+    // keeps what was entered, in case it is put back; a one-off unit is deleted with its crew.
+    const hideUnit = (dateStr, unitId) => db.tx(async () => {
+        const u = await requireUnit(unitId, dateStr);
+        if (u.active) throw new BoardError(409, `${u.name} is on the board every day. Hide it on the Units page instead.`);
+        const { n } = await db.get('SELECT COUNT(*)::int AS n FROM day_slots WHERE date = ? AND unit_id = ? AND person IS NOT NULL', dateStr, unitId);
+        if (u.one_off_date) await db.run('DELETE FROM units WHERE id = ?', unitId);
+        else await db.run('UPDATE day_units SET shown = FALSE, updated_at = unixepoch() WHERE date = ? AND unit_id = ?', dateStr, unitId);
+        return { name: u.name, oneOff: Boolean(u.one_off_date), namesEntered: n };
+    });
+
+    const isOneOff = async (unitId) => Boolean(await db.get('SELECT 1 FROM units WHERE id = ? AND one_off_date IS NOT NULL', unitId));
 
     // The saved roster, most-used first, for quick-tap suggestions on the edit page.
     async function roster() {
@@ -337,7 +415,8 @@ module.exports = function boardService(db, settings, feeds = null) {
 
     return {
         getBoard, getLiveBoard, liveSignature, earliestLiveDate,
-        updateSlot, addSlot, removeSlot, updateUnitDay, resetUnitDay, roster, cleanPerson, BoardError,
+        updateSlot, addSlot, removeSlot, updateUnitDay, resetUnitDay, showUnit, addOneOffUnit, hideUnit, isOneOff,
+        roster, cleanPerson, BoardError,
     };
 };
 

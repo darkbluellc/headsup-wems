@@ -92,11 +92,14 @@ module.exports = function publicRoutes(app, ctx) {
         next();
     }
 
-    function checkUnit(req, res, next) {
+    async function checkUnit(req, res, next) {
         const unitId = Number(req.params.unitId);
         if (!Number.isInteger(unitId)) return res.status(400).json({ error: 'Bad unit' });
         const scope = req.principal.unitScope;
-        if (scope && !scope.includes(unitId)) return res.status(403).json({ error: 'That unit is not on this screen' });
+        // A one-off unit is on every screen, so anyone who can edit can edit it.
+        if (scope && !scope.includes(unitId) && !await board.isOneOff(unitId)) {
+            return res.status(403).json({ error: 'That unit is not on this screen' });
+        }
         req.unitId = unitId;
         next();
     }
@@ -176,6 +179,33 @@ module.exports = function publicRoutes(app, ctx) {
     app.delete('/api/board/:date/units/:unitId/slots/:key', ...mutate, async (req, res) => {
         const r = await board.removeSlot(req.params.date, req.unitId, req.params.key);
         await done(req, res, 'board.slot_remove', r);
+    });
+
+    // Units for single days: put a hidden unit on this day's board ({ unitId }), or make
+    // up a one-off unit for it ({ name, kind, sectionId }); DELETE takes it off again.
+    const canAddUnits = auth.requirePerm('board.add_units');
+    app.post('/api/board/:date/units', canEdit, canAddUnits, requireName, checkDate, async (req, res) => {
+        const body = req.body || {};
+        const { date } = req.params;
+        if (body.unitId !== undefined) {
+            const unitId = Number(body.unitId);
+            const scope = req.principal.unitScope;
+            if (!Number.isInteger(unitId)) return res.status(400).json({ error: 'Bad unit' });
+            if (scope && !scope.includes(unitId)) return res.status(403).json({ error: 'That unit is not on this screen' });
+            const r = await board.showUnit(date, unitId);
+            await audit.log(req, 'board.unit_show', `unit:${r.id}@${date}`, { name: r.name });
+            realtime.boardChanged(date);
+            return res.json({ ok: true, id: r.id });
+        }
+        const r = await board.addOneOffUnit(date, body);
+        await audit.log(req, 'board.unit_add', `unit:${r.id}@${date}`, { name: r.name });
+        realtime.boardChanged(date);
+        res.json({ ok: true, id: r.id });
+    });
+
+    app.delete('/api/board/:date/units/:unitId', ...mutate, canAddUnits, async (req, res) => {
+        const r = await board.hideUnit(req.params.date, req.unitId);
+        await done(req, res, 'board.unit_hide', r);
     });
 
     app.post('/api/board/:date/units/:unitId/reset', ...mutate, auth.requirePerm('board.reset'), async (req, res) => {

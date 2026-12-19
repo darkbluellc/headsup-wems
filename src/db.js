@@ -283,6 +283,18 @@ const MIGRATIONS = [
     );
     CREATE INDEX audit_log_at ON audit_log(at);
     `,
+    // Units put on the board for single days. day_units.shown puts a hidden unit (one not
+    // shown every day) on that day's board. units.one_off_date marks a unit that was made
+    // up on the board for that one day: it is not in the Units list, and its name need not
+    // be unique.
+    `
+    ALTER TABLE day_units ADD COLUMN shown BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE units ADD COLUMN one_off_date TEXT;
+    ALTER TABLE units DROP CONSTRAINT units_name_key;
+    CREATE UNIQUE INDEX units_name ON units (name) WHERE one_off_date IS NULL;
+    UPDATE roles SET permissions = permissions || '["board.add_units"]'::jsonb
+        WHERE name = 'Scheduler' AND NOT permissions @> '["board.add_units"]'::jsonb;
+    `,
 ];
 
 const DEFAULT_SETTINGS = {
@@ -300,7 +312,7 @@ const BUILTIN_ROLES = [
     {
         name: 'Scheduler',
         description: 'Edits the board for any date and manages notes and the crew roster.',
-        permissions: ['board.edit', 'board.edit_any_date', 'board.reset', 'announcements.manage', 'people.manage', 'audit.view'],
+        permissions: ['board.edit', 'board.edit_any_date', 'board.reset', 'board.add_units', 'announcements.manage', 'people.manage', 'audit.view'],
     },
     {
         name: 'IT',

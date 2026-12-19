@@ -51,7 +51,7 @@ async function createApp(config, { db: givenDb, startBackground = true, fetchImp
     const audit = auditService(db);
     const sessions = sessionStore(db, config);
     const users = userService(db);
-    const auth = authMiddleware({ sessions, users, screens });
+    const auth = authMiddleware({ sessions, users, screens, settings });
     const qr = qrTokens(settings.get('app_secret'), config.qr);
     const oidc = oidcLib(config);
 

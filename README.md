@@ -32,6 +32,13 @@ drive the TVs and report their health back.
   times, including a different number of shifts (one on two 12-hour shifts beside one on
   three 8-hour shifts). Any single day can then be changed on the board (different times
   for one person, extra people, a swapped vehicle, unit down) without touching the standard.
+- **Units for one day**: "+ Add a unit for this day" on the edit page puts a hidden unit
+  (one with "Show on the board" off) on that day's board with its standard shifts, or
+  makes up a one-off unit by name for that day only. "Take off this day" in Unit options
+  removes it again. Signed-in users need the "board.add_units" permission (the Scheduler
+  role has it); QR editors can do it once "QR editors can add a unit for a day" is ticked
+  in Settings. A one-off unit shows on every screen; a hidden unit shows on screens that
+  show all units or list it.
 - **Holiday colors**: an admin can tick holidays in Settings (New Year's, Lunar New Year,
   Valentine's Day, Mardi Gras, St. Patrick's Day, Easter, Patriots' Day, EMS Week,
   Memorial Day, Pride Month, Juneteenth, Independence Day, Halloween, Veterans Day,

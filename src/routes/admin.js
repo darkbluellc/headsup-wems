@@ -45,7 +45,7 @@ module.exports = function adminRoutes(ctx) {
     r.get('/catalog', async (req, res) => {
         const [sections, units, vehicles, locations] = await Promise.all([
             db.all('SELECT * FROM sections ORDER BY sort, id'),
-            db.all(`SELECT ${UNIT_COLUMNS} FROM units ORDER BY sort, name`),
+            db.all(`SELECT ${UNIT_COLUMNS} FROM units WHERE one_off_date IS NULL ORDER BY sort, name`),
             db.all('SELECT * FROM vehicles ORDER BY number'),
             db.all('SELECT * FROM locations ORDER BY name'),
         ]);

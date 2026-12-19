@@ -304,6 +304,86 @@ test('standard shifts: a crew member can have several shifts of their own', asyn
     assert.match(many.data.error, /at most 6 shifts/);
 });
 
+test('a hidden unit or a one-off unit can be put on the board for one day', async (t) => {
+    const app = await start();
+    t.after(app.stop);
+    const admin = await app.admin();
+    const { unit, section, screenToken } = await app.seed(admin);
+    const today = app.ctx.today();
+    const tomorrow = time.addDays(today, 1);
+    const names = async (c, date) => (await c.get(`/api/board/${date}`)).data.units.map((u) => u.name);
+    const onScreen = async () => (await admin.get(`/api/screen/${screenToken}/board`)).data.board.units.map((u) => u.name);
+
+    // A hidden unit: in the Units list, not on the board.
+    const spare = (await admin.post('/api/admin/units', { name: 'P9', kind: 'als', sectionId: section.id, active: false })).data;
+    await admin.call('PUT', `/api/admin/units/${spare.id}/templates`, { templates: [{ days: 127, start: '08:00', end: '20:00', seats: 2 }] });
+    assert.deepEqual(await names(admin, today), ['P1']);
+    assert.deepEqual((await admin.get(`/api/board/${today}`)).data.hiddenUnits.map((u) => u.name), ['P9']);
+    assert.equal((await admin.patch(`/api/board/${today}/units/${spare.id}`, { note: 'x' })).status, 404, 'not on the board yet');
+
+    // Put it up for today: it brings its standard shifts and can be edited like any unit.
+    assert.equal((await admin.post(`/api/board/${today}/units`, { unitId: spare.id })).status, 200);
+    let board = (await admin.get(`/api/board/${today}`)).data;
+    const p9 = board.units.find((u) => u.name === 'P9');
+    assert.equal(p9.dayOnly, 'hidden');
+    assert.deepEqual(p9.slots.map((s) => `${s.start}-${s.end}`), ['08:00-20:00', '08:00-20:00']);
+    assert.deepEqual(board.hiddenUnits, []);
+    await admin.patch(`/api/board/${today}/units/${spare.id}/slots/${p9.slots[0].key}`, { person: 'Chen, Morgan' });
+    assert.deepEqual(await names(admin, tomorrow), ['P1'], 'other days are untouched');
+    assert.deepEqual(await onScreen(), ['P1', 'P9']);
+    assert.equal((await admin.post(`/api/board/${today}/units`, { unitId: unit.id })).status, 409, 'P1 is always on the board');
+
+    // Resetting its day keeps it on the board; taking it off keeps what was entered.
+    await admin.post(`/api/board/${today}/units/${spare.id}/reset`);
+    assert.deepEqual(await names(admin, today), ['P1', 'P9']);
+    await admin.patch(`/api/board/${today}/units/${spare.id}`, { note: 'Marathon detail' });
+    assert.equal((await admin.del(`/api/board/${today}/units/${spare.id}`)).status, 200);
+    assert.deepEqual(await names(admin, today), ['P1']);
+    assert.deepEqual(await onScreen(), ['P1']);
+    await admin.post(`/api/board/${today}/units`, { unitId: spare.id });
+    assert.equal((await admin.get(`/api/board/${today}`)).data.units.find((u) => u.name === 'P9').note, 'Marathon detail');
+    assert.equal((await admin.del(`/api/board/${today}/units/${unit.id}`)).status, 409, 'a unit that is always shown cannot be taken off a day');
+
+    // A one-off unit: named on the spot, for one day, not in the Units list.
+    const added = await admin.post(`/api/board/${tomorrow}/units`, { name: '  Bike   team ', kind: 'bls', sectionId: section.id });
+    assert.equal(added.status, 200);
+    board = (await admin.get(`/api/board/${tomorrow}`)).data;
+    const bike = board.units.find((u) => u.name === 'Bike team');
+    assert.equal(bike.dayOnly, 'one_off');
+    assert.equal(bike.kind, 'bls');
+    assert.deepEqual(bike.slots, []);
+    await admin.post(`/api/board/${tomorrow}/units/${bike.id}/slots`, { start: '09:00', end: '17:00', person: 'Rivera, Alex' });
+    assert.deepEqual(await names(admin, today), ['P1', 'P9']);
+    assert.ok(!(await admin.get('/api/admin/catalog')).data.units.some((u) => u.name === 'Bike team'), 'not in the Units list');
+    assert.equal((await admin.post(`/api/board/${tomorrow}/units`, { name: 'bike team' })).status, 409, 'not twice on one day');
+    assert.equal((await admin.post(`/api/board/${tomorrow}/units`, { name: 'p1' })).status, 409);
+    assert.match((await admin.post(`/api/board/${tomorrow}/units`, { name: 'P9' })).data.error, /hidden unit/);
+    assert.equal((await admin.post(`/api/board/${tomorrow}/units`, { name: '   ' })).status, 400);
+    assert.equal((await admin.post(`/api/board/${time.addDays(today, 2)}/units`, { name: 'Bike team' })).status, 200, 'the same name on another day');
+    // Resetting a one-off clears its crew and keeps the unit; taking it off deletes it.
+    await admin.post(`/api/board/${tomorrow}/units/${bike.id}/reset`);
+    assert.deepEqual((await admin.get(`/api/board/${tomorrow}`)).data.units.find((u) => u.id === bike.id).slots, []);
+    assert.equal((await admin.del(`/api/board/${tomorrow}/units/${bike.id}`)).status, 200);
+    assert.deepEqual(await names(admin, tomorrow), ['P1']);
+    assert.equal((await admin.get('/api/admin/audit')).data.filter((r) => /^board\.unit_(show|add|hide)$/.test(r.action)).length, 6);
+
+    // QR editors can do this only when the setting is on; a one-off shows on a screen limited to chosen units.
+    const limited = (await admin.post('/api/admin/screens', { name: 'Bay TV', unitIds: [unit.id] })).data;
+    const phone = (await app.scan(limited.id)).client;
+    await phone.post('/api/session/name', { name: 'Okafor, Sam' });
+    assert.equal((await phone.post(`/api/board/${today}/units`, { name: 'Detail 1' })).status, 403);
+    await admin.patch('/api/admin/settings', { qr_add_units: '1' });
+    assert.ok((await phone.get('/api/session')).data.permissions.includes('board.add_units'));
+    assert.equal((await phone.post(`/api/board/${today}/units`, { unitId: spare.id })).status, 403, 'P9 is not one of this screen\'s units');
+    const detail = await phone.post(`/api/board/${today}/units`, { name: 'Detail 1' });
+    assert.equal(detail.status, 200);
+    assert.deepEqual(await names(phone, today), ['P1', 'Detail 1']);
+    assert.equal((await phone.post(`/api/board/${today}/units/${detail.data.id}/slots`, { start: '10:00', end: '14:00', person: 'Okafor, Sam' })).status, 200);
+    const limitedToken = limited.url.split('/s/')[1];
+    assert.deepEqual((await admin.get(`/api/screen/${limitedToken}/board`)).data.board.units.map((u) => u.name), ['P1', 'Detail 1']);
+    assert.equal((await phone.del(`/api/board/${today}/units/${detail.data.id}`)).status, 200);
+});
+
 test('logos: one for the whole agency, with per-screen overrides', async (t) => {
     const app = await start();
     t.after(app.stop);

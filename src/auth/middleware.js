@@ -1,11 +1,11 @@
 'use strict';
 
-const { expand, QR_PERMISSIONS } = require('./permissions');
+const { expand, QR_PERMISSIONS, QR_ADD_UNITS } = require('./permissions');
 
 // Builds req.principal from the session cookie:
 //   { kind: 'user', userId, name, permissions: Set, unitScope: null, expiresAt }
 //   { kind: 'qr', screenId, name, permissions: Set, unitScope: [ids] | null, expiresAt }
-module.exports = function authMiddleware({ sessions, users, screens }) {
+module.exports = function authMiddleware({ sessions, users, screens, settings }) {
     async function principalFor(session) {
         if (!session) return null;
         if (session.kind === 'user') {
@@ -30,7 +30,7 @@ module.exports = function authMiddleware({ sessions, users, screens }) {
                 screenId: screen.id,
                 screenName: screen.name,
                 name: (session.data && session.data.name) || null,
-                permissions: expand(QR_PERMISSIONS),
+                permissions: expand(settings.get('qr_add_units') === '1' ? [...QR_PERMISSIONS, QR_ADD_UNITS] : QR_PERMISSIONS),
                 unitScope: screens.unitIds(screen),
                 expiresAt: session.expires_at,
                 session,

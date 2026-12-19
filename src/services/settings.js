@@ -16,6 +16,8 @@ const EDITABLE = {
     weather_lon: (v) => (v === '' || (Number(v) >= -180 && Number(v) <= 180) ? String(v).trim() : null),
     // The agency-wide logo ('' = none). The id is checked by the route that sets it.
     logo_id: (v) => (v === '' || /^\d+$/.test(String(v)) ? String(v) : null),
+    // Whether QR editors may put a hidden or one-off unit on the board for a day.
+    qr_add_units: (v) => (v === '1' || v === 1 || v === true || v === 'true' ? '1' : '0'),
     // The holidays whose colors screens take on, as a comma-separated list ('' = none).
     holiday_themes: (v) => cleanKeys(v).join(','),
 };

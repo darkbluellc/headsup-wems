@@ -246,6 +246,10 @@ export function SettingsPage() {
             <${Field} label="Days ahead QR editors can edit" hint="0 means today only; 7 means today and the next seven days. Signed-in users with the right permission can edit any date.">
                 <input type="number" min="0" max="14" value=${f.qr_edit_days_ahead} onInput=${set('qr_edit_days_ahead')} required />
             <//>
+            <${Check} label="QR editors can add a unit for a day" checked=${f.qr_add_units === '1'}
+                onChange=${(v) => setF({ ...f, qr_add_units: v ? '1' : '0' })} />
+            <p class="hint" style="margin:-0.2rem 0 0.9rem">Lets people who scan a screen's code put a hidden unit, or a one-off unit they name,
+                on the board for one day. Signed-in users need the permission for it (Access page).</p>
             <${Field} label="Title of the notes panel"><input value=${f.announcements_title} onInput=${set('announcements_title')} required maxlength="40" /><//>
             <div class="row">
                 <div class="grow"><${Field} label="Weather latitude"><input value=${f.weather_lat} onInput=${set('weather_lat')} inputmode="decimal" /><//></div>

@@ -10,7 +10,7 @@ export function BoardEditor({ session, socket, onAuthLost }) {
     const [date, setDate] = useState(session.today);
     const [board, setBoard] = useState(null);
     const [meta, setMeta] = useState({ vehicles: [], people: [] });
-    const [sheet, setSheet] = useState(null); // { type: 'slot' | 'unit', unit, slot? }
+    const [sheet, setSheet] = useState(null); // { type: 'slot' | 'unit' | 'addUnit', unit, slot? }
     const [toast, setToast] = useState(null);
     const dateRef = useRef(date);
     dateRef.current = date;
@@ -67,7 +67,12 @@ export function BoardEditor({ session, socket, onAuthLost }) {
         removeSlot: (unit, slot) => run(() => api('DELETE', `${base}/${unit.id}/slots/${slot.key}`)),
         saveUnit: (unit, values) => run(() => api('PATCH', `${base}/${unit.id}`, values)),
         resetUnit: (unit) => run(() => api('POST', `${base}/${unit.id}/reset`)),
+        // Units for this day only: put up a hidden unit, make up a one-off, or take one off.
+        showUnit: (unitId) => run(() => api('POST', base, { unitId })),
+        addOneOff: (values) => run(() => api('POST', base, values)),
+        takeOff: (unit) => run(() => api('DELETE', `${base}/${unit.id}`)),
     };
+    const canAddUnits = session.permissions.includes('board.add_units');
 
     const sections = board ? [...board.sections, { id: null, name: board.sections.length ? 'Other' : '' }]
         .map((s) => ({ ...s, units: board.units.filter((u) => (u.sectionId ?? null) === s.id) }))
@@ -85,10 +90,16 @@ export function BoardEditor({ session, socket, onAuthLost }) {
                         ${s.units.map((u) => html`<${UnitCard} key=${u.id} unit=${u} open=${setSheet} />`)}
                     </div>
                 </div>`)}
+            ${board && canAddUnits && html`
+                <div class="add-unit">
+                    <button onClick=${() => setSheet({ type: 'addUnit' })}>+ Add a unit for this day</button>
+                </div>`}
+            ${sheet && sheet.type === 'addUnit' && html`
+                <${AddUnitSheet} board=${board} date=${date} actions=${actions} close=${() => setSheet(null)} />`}
             ${sheet && sheet.type === 'slot' && html`
                 <${SlotSheet} ...${sheet} people=${meta.people} actions=${actions} close=${() => setSheet(null)} />`}
             ${sheet && sheet.type === 'unit' && html`
-                <${UnitSheet} ...${sheet} vehicles=${meta.vehicles} canReset=${session.permissions.includes('board.reset')}
+                <${UnitSheet} ...${sheet} vehicles=${meta.vehicles} canReset=${session.permissions.includes('board.reset')} canTakeOff=${canAddUnits}
                     actions=${actions} close=${() => setSheet(null)} />`}
             ${toast && html`<div class=${`toast ${toast.bad ? 'bad' : ''}`} role="alert">${toast.text}</div>`}
         </div>`;
@@ -131,6 +142,7 @@ function UnitCard({ unit, open }) {
             <header>
                 <h3>${unit.name} ${unit.vehicle && html`<span class="vehicle">${unit.vehicle.number}</span>`}</h3>
                 <span class="grow"></span>
+                ${unit.dayOnly && html`<span class="pill warn">This day only</span>`}
                 ${unit.status === 'down' && html`<span class="pill bad">Down</span>`}
                 <button class="small" aria-label=${`Unit options for ${unit.name}: vehicle, status and note`}
                     onClick=${() => open({ type: 'unit', unit })}>Unit options</button>
@@ -248,7 +260,67 @@ function SlotSheet({ unit, slot, defaults, people, actions, close }) {
         <//>`;
 }
 
-function UnitSheet({ unit, vehicles, canReset, actions, close }) {
+// Put a unit on the board for the day being edited: one of the hidden units, or a one-off
+// unit made up on the spot.
+const KINDS = [['other', 'No type'], ['als', 'ALS'], ['bls', 'BLS'], ['command', 'Command']];
+function AddUnitSheet({ board, date, actions, close }) {
+    const lastSection = board.sections[board.sections.length - 1];
+    const [name, setName] = useState('');
+    const [kind, setKind] = useState('other');
+    const [sectionId, setSectionId] = useState(lastSection ? String(lastSection.id) : '');
+    const [busy, setBusy] = useState(false);
+    const go = async (fn) => {
+        setBusy(true);
+        await fn();
+        setBusy(false);
+    };
+    const add = (e) => {
+        e.preventDefault();
+        if (name.trim()) go(() => actions.addOneOff({ name, kind, sectionId: sectionId ? Number(sectionId) : null }));
+    };
+    return html`
+        <${Sheet} title=${`Add a unit for ${longDate(date)}`} close=${close}>
+            ${board.hiddenUnits.length > 0 && html`
+                <div class="field">
+                    <label>Hidden units</label>
+                    <div class="chips">
+                        ${board.hiddenUnits.map((u) => html`
+                            <button type="button" class="chip" key=${u.id} disabled=${busy}
+                                aria-label=${`Add ${u.name} for this day`} onClick=${() => go(() => actions.showUnit(u.id))}>${u.name}</button>`)}
+                    </div>
+                    <p class="hint">Tap one to put it on the board for this day only, with its standard shifts.</p>
+                </div>`}
+            <form onSubmit=${add}>
+                <div class="field">
+                    <label for="oneoff-name">${board.hiddenUnits.length ? 'Or a one-off unit' : 'One-off unit'}</label>
+                    <input id="oneoff-name" value=${name} onInput=${(e) => setName(e.target.value)} maxlength="30" required
+                        placeholder="e.g. Detail 1, Bike team" autocomplete="off" autocapitalize="words" />
+                    <p class="hint">A unit for this day only. It starts with no crew: add people once it is on the board.</p>
+                </div>
+                <div class="row">
+                    <div class="field grow">
+                        <label for="oneoff-kind">Type</label>
+                        <select id="oneoff-kind" value=${kind} onChange=${(e) => setKind(e.target.value)}>
+                            ${KINDS.map(([k, label]) => html`<option key=${k} value=${k}>${label}</option>`)}
+                        </select>
+                    </div>
+                    <div class="field grow">
+                        <label for="oneoff-row">Row on the board</label>
+                        <select id="oneoff-row" value=${sectionId} onChange=${(e) => setSectionId(e.target.value)}>
+                            ${board.sections.map((s) => html`<option key=${s.id} value=${String(s.id)}>${s.name}</option>`)}
+                            <option value="">A row of its own</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="row end" style="margin-top:1rem">
+                    <button type="button" onClick=${close}>Cancel</button>
+                    <button type="submit" class="primary" disabled=${busy}>Add for this day</button>
+                </div>
+            </form>
+        <//>`;
+}
+
+function UnitSheet({ unit, vehicles, canReset, canTakeOff, actions, close }) {
     const [status, setStatus] = useState(unit.status);
     const [vehicleId, setVehicleId] = useState(unit.vehicleOverridden ? String(unit.vehicle.id) : '');
     const [note, setNote] = useState(unit.note);
@@ -266,6 +338,12 @@ function UnitSheet({ unit, vehicles, canReset, actions, close }) {
         if (confirm(`Reset ${unit.name} to its standard shifts for this day? Names, times, notes and status entered for this day will be cleared.`)) {
             go(() => actions.resetUnit(unit));
         }
+    };
+    const takeOff = () => {
+        const warning = unit.dayOnly === 'one_off'
+            ? `Remove ${unit.name} from this day? It was added for this day only, so the unit and its crew are deleted.`
+            : `Take ${unit.name} off this day's board? What was entered for it is kept in case it is put back.`;
+        if (confirm(warning)) go(() => actions.takeOff(unit));
     };
     return html`
         <${Sheet} title=${`${unit.name}: vehicle, status and note`} close=${close}>
@@ -289,6 +367,7 @@ function UnitSheet({ unit, vehicles, canReset, actions, close }) {
                     <input id="unit-note" value=${note} onInput=${(e) => setNote(e.target.value)} maxlength="300" placeholder="e.g. Training 09:00-17:00" />
                 </div>
                 <div class="row end" style="margin-top:1rem">
+                    ${unit.dayOnly && canTakeOff && html`<button type="button" class="danger" disabled=${busy} onClick=${takeOff}>Take off this day</button>`}
                     ${canReset && html`<button type="button" class="danger" disabled=${busy} onClick=${reset}>Reset to standard</button>`}
                     <span class="grow"></span>
                     <button type="button" onClick=${close}>Cancel</button>
