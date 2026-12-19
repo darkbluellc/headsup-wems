@@ -69,6 +69,29 @@ export function groupSlots(slots) {
     return groups;
 }
 
+// A phone lays the page out as if its on-screen keyboard were not there, then slides the
+// page up to show the box being typed in, so a sheet pinned to the bottom of the window
+// ends up half under the keyboard. This keeps two CSS variables at the part of the window
+// that can be seen, for sheets to fit themselves into. Unset while the page is zoomed in.
+function trackVisibleArea() {
+    const vv = typeof window !== 'undefined' && window.visualViewport;
+    if (!vv) return;
+    const root = document.documentElement;
+    const sync = () => {
+        if (Math.abs(vv.scale - 1) > 0.01) {
+            root.style.removeProperty('--visible-top');
+            root.style.removeProperty('--visible-height');
+            return;
+        }
+        root.style.setProperty('--visible-top', `${vv.offsetTop}px`);
+        root.style.setProperty('--visible-height', `${vv.height}px`);
+    };
+    vv.addEventListener('resize', sync);
+    vv.addEventListener('scroll', sync);
+    sync();
+}
+trackVisibleArea();
+
 // Saved names to offer for what has been typed: names where the whole name or one of its
 // parts (last or first) starts with it come first, then names that contain it. A name
 // typed in full is not offered again. With nothing typed: the list as given (most used

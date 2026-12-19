@@ -1,4 +1,4 @@
-import { html, useState, useEffect, useCallback, useRef } from '/vendor/htm-preact.mjs';
+import { html, useState, useEffect, useLayoutEffect, useCallback, useRef } from '/vendor/htm-preact.mjs';
 import { api, fmtRange, groupSlots, addDays, longDate, parseDate, fmtDateTime, matchNames } from './common.mjs';
 import { TimeInput } from './time-input.mjs';
 
@@ -198,8 +198,17 @@ function NameInput({ id, value, onChange, people }) {
     const [open, setOpen] = useState(false);
     const [active, setActive] = useState(-1);
     const list = useRef(null);
+    const box = useRef(null);
+    const [room, setRoom] = useState(null);
     const matches = open ? matchNames(people, value) : [];
     const shown = matches.length > 0;
+    // The list lies over the fields under the Name box, as tall as the sheet has room for.
+    useLayoutEffect(() => {
+        const sheet = shown && box.current && box.current.closest('.sheet');
+        if (!sheet) return;
+        const space = sheet.getBoundingClientRect().bottom - box.current.getBoundingClientRect().bottom;
+        setRoom(Math.max(Math.floor(space) - 16, 130));
+    }, [shown]);
     useEffect(() => {
         const el = list.current && list.current.children[active];
         if (el) el.scrollIntoView({ block: 'nearest' });
@@ -237,14 +246,15 @@ function NameInput({ id, value, onChange, people }) {
         return at < 0 ? name : html`${name.slice(0, at)}<b>${name.slice(at, at + q.length)}</b>${name.slice(at + q.length)}`;
     };
     return html`
-        <div class="name-combo">
+        <div class="name-combo" ref=${box}>
             <input id=${id} value=${value} role="combobox" aria-autocomplete="list" aria-expanded=${shown}
                 aria-controls=${`${id}-list`} aria-activedescendant=${shown && active >= 0 ? `${id}-option-${active}` : undefined}
                 onInput=${(e) => { onChange(e.target.value); setOpen(true); setActive(-1); }}
                 onFocus=${() => setOpen(true)} onClick=${() => setOpen(true)} onBlur=${() => setTimeout(close, 150)} onKeyDown=${onKeyDown}
                 placeholder="Last, First — leave empty for OPEN" autocomplete="off" autocapitalize="words" maxlength="80" />
             ${shown && html`
-                <ul id=${`${id}-list`} class="name-list" role="listbox" aria-label="Saved names" ref=${list}>
+                <ul id=${`${id}-list`} class="name-list" role="listbox" aria-label="Saved names" ref=${list}
+                    style=${room ? `max-height: min(13.4rem, ${room}px)` : ''}>
                     ${matches.map((name, i) => html`
                         <li key=${name} id=${`${id}-option-${i}`} role="option" aria-selected=${i === active} class=${i === active ? 'active' : ''}
                             onMouseDown=${(e) => e.preventDefault()} onClick=${() => pick(name)}>${mark(name)}</li>`)}

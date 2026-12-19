@@ -118,6 +118,12 @@ In Coolify, create the app from the Docker image `ghcr.io/<owner>/headsup-wems:p
 port 8080, with `DATABASE_URL`, `ADMIN_PASSWORD`, `PUBLIC_URL`, `TZ`, `TRUST_PROXY=1` and
 `COOKIE_SECURE=true` set. The app creates and updates its own tables when it starts.
 
+The image has its own health check (`/healthz`, which also asks the database), and
+Coolify uses it as long as the app's Healthcheck page is left disabled. To set it there
+instead: type HTTP, method GET, scheme `http`, host `localhost`, port 8080, path
+`/healthz`, interval 30, timeout 5, retries 3, start period 20. The image includes
+`curl`, which Coolify's HTTP check needs.
+
 All settings are described in [.env.example](.env.example). Everything, including logos
 and the latest screenshot from each Pi, is stored in the Postgres database, so backing up
 that database backs up the app.

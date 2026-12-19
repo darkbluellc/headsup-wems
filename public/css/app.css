@@ -64,8 +64,11 @@ label.check { display: flex; align-items: center; gap: 0.5rem; font-weight: 400;
 .pill.bls { background: #e5eefb; color: #1f5fbf; }
 
 /* modal / bottom sheet */
-.backdrop { position: fixed; inset: 0; background: rgba(15, 20, 30, 0.5); display: flex; align-items: flex-end; justify-content: center; z-index: 20; }
-.sheet { background: var(--card); width: 100%; max-width: 560px; border-radius: 16px 16px 0 0; padding: 1.1rem 1.1rem 1.4rem; max-height: 92vh; overflow: auto; }
+/* The backdrop covers the part of the window that can be seen: above the on-screen keyboard
+   when a phone has it up (see trackVisibleArea in common.mjs), the whole window otherwise. */
+.backdrop { position: fixed; left: 0; right: 0; top: var(--visible-top, 0px); height: var(--visible-height, 100%); background: rgba(15, 20, 30, 0.5); display: flex; align-items: flex-end; justify-content: center; z-index: 20;
+  box-shadow: 0 0 0 100vmax rgba(15, 20, 30, 0.5); /* dims what is outside it too, while the keyboard slides */ }
+.sheet { background: var(--card); width: 100%; max-width: 560px; border-radius: 16px 16px 0 0; padding: 1.1rem 1.1rem 1.4rem; max-height: 92%; overflow: auto; }
 .sheet h2 { font-size: 1.15rem; margin-bottom: 0.9rem; }
 @media (min-width: 640px) {
   .backdrop { align-items: center; }
@@ -109,10 +112,14 @@ button.linkish { background: none; border: 0; padding: 0; color: inherit; font: 
 .unit-actions { display: flex; gap: 0.4rem; margin-top: 0.6rem; flex-wrap: wrap; }
 .down-banner { color: #7a7777; font-weight: 800; padding: 0.8rem 0 0.3rem; }
 .countdown { font-variant-numeric: tabular-nums; }
-/* The saved-names dropdown under the Name box. It sits in the flow of the sheet, so it is
-   never cut off on a phone; about five names show and the rest scroll. */
-.name-list { list-style: none; margin: 0.3rem 0 0; padding: 0.25rem; border: 1px solid var(--line); border-radius: 10px;
-  background: var(--card); max-height: 13.4rem; overflow-y: auto; box-shadow: 0 4px 14px rgba(16, 24, 40, 0.08); }
+/* The saved-names dropdown under the Name box. It lies over the fields below it instead of
+   pushing them down: the sheet keeps its height, so the Name box stays where it is while
+   the list grows and shrinks with what is typed. Its height is set to the room there is
+   in the sheet (NameInput); the rest of the names scroll. */
+.name-combo { position: relative; }
+.name-list { position: absolute; left: 0; right: 0; top: 100%; z-index: 5; list-style: none; margin: 0.3rem 0 0; padding: 0.25rem;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--card); max-height: 13.4rem; overflow-y: auto;
+  overscroll-behavior: contain; box-shadow: 0 6px 18px rgba(16, 24, 40, 0.16); }
 .name-list li { padding: 0.55rem 0.7rem; border-radius: 7px; cursor: pointer; min-height: 40px; display: flex; align-items: center; white-space: pre-wrap; }
 .name-list li:hover, .name-list li.active { background: #eef3fb; }
 .name-list li b { font-weight: 700; }
