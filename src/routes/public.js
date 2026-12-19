@@ -111,6 +111,66 @@ module.exports = function publicRoutes(app, ctx) {
 
     const canEdit = auth.requirePerm('board.edit');
 
+    // ---------- notes from QR editors ----------
+    // With "QR editors can add notes" on in Settings, someone who scanned a screen's code
+    // can add a note to the notes panel: for that screen's station or for every screen,
+    // for up to a month. They can remove notes added this way, never an admin's.
+    const QR_NOTE_MAX_DAYS = 31;
+    const QR_NOTE_LIMIT = 8;
+    const qrNotesOn = (p) => Boolean(p && p.kind === 'qr' && settings.get('qr_add_notes') === '1');
+    const qrNotes = (req, res, next) => (qrNotesOn(req.principal) ? next() : res.status(403).json({ error: 'Adding notes here is turned off' }));
+    const calendarToday = () => time.formatDate(new Date());
+    // The notes the scanned screen shows today or will show later, with its station.
+    async function notesFor(principal) {
+        const screen = await screens.getWithLocation(principal.screenId);
+        const rows = await db.all(`SELECT id, body, location_id, start_date, end_date, qr_author FROM announcements
+                                   WHERE (end_date IS NULL OR end_date >= ?) AND (location_id IS NULL OR location_id = ?)
+                                   ORDER BY (location_id IS NOT NULL), sort, id`, calendarToday(), screen.location_id);
+        return {
+            station: screen.location_id ? { id: screen.location_id, name: screen.location_name } : null,
+            notes: rows.map((a) => ({
+                id: a.id, body: a.body, scope: a.location_id ? 'station' : 'agency',
+                startDate: a.start_date, endDate: a.end_date, author: a.qr_author, removable: Boolean(a.qr_author),
+            })),
+        };
+    }
+
+    app.get('/api/notes', canEdit, qrNotes, async (req, res) => {
+        res.json({ ...await notesFor(req.principal), today: calendarToday(), maxDays: QR_NOTE_MAX_DAYS });
+    });
+
+    app.post('/api/notes', canEdit, qrNotes, requireName, async (req, res) => {
+        const body = req.body || {};
+        const text = String(body.body ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+        if (!text) return res.status(400).json({ error: 'Write the note first' });
+        const first = calendarToday();
+        const last = body.lastDay || first;
+        if (!time.isDate(last) || last < first || last > time.addDays(first, QR_NOTE_MAX_DAYS)) {
+            return res.status(400).json({ error: `A note added here can stay up to ${QR_NOTE_MAX_DAYS} days` });
+        }
+        const current = await notesFor(req.principal);
+        if (current.notes.filter((n) => n.removable).length >= QR_NOTE_LIMIT) {
+            return res.status(409).json({ error: `There are already ${QR_NOTE_LIMIT} notes added from phones. Remove one first.` });
+        }
+        const locationId = body.scope === 'agency' || !current.station ? null : current.station.id;
+        const { s } = await db.get('SELECT COALESCE(MAX(sort), -1) + 1 AS s FROM announcements');
+        const { id } = (await db.run(`INSERT INTO announcements (body, start_date, end_date, location_id, sort, qr_author)
+                                      VALUES (?, NULL, ?, ?, ?, ?) RETURNING id`, text, last, locationId, s, req.principal.name)).rows[0];
+        await audit.log(req, 'announcement.create', `announcement:${id}`, { text, end: last, locationId, via: 'qr' });
+        realtime.boardChanged(null);
+        res.json({ ok: true, id });
+    });
+
+    app.delete('/api/notes/:id', canEdit, qrNotes, requireName, async (req, res) => {
+        const note = (await notesFor(req.principal)).notes.find((n) => n.id === Number(req.params.id));
+        if (!note) return res.status(404).json({ error: 'Note not found' });
+        if (!note.removable) return res.status(403).json({ error: 'Only an admin can remove that note' });
+        await db.run('DELETE FROM announcements WHERE id = ?', note.id);
+        await audit.log(req, 'announcement.delete', `announcement:${note.id}`, { text: note.body, via: 'qr' });
+        realtime.boardChanged(null);
+        res.json({ ok: true });
+    });
+
     app.get('/api/session', async (req, res) => {
         const p = req.principal;
         if (!p) return res.status(401).json({ error: 'Not signed in' });
@@ -123,6 +183,8 @@ module.exports = function publicRoutes(app, ctx) {
             unitScope: p.unitScope,
             today: today(),
             editWindow: await editWindow(p),
+            // QR editors may add notes to the screens when the setting for it is on.
+            qrNotes: qrNotesOn(p),
             orgName: settings.get('org_name'),
             serverTime: Date.now(),
         });

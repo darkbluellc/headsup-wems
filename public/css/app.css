@@ -104,6 +104,8 @@ label.check { display: flex; align-items: center; gap: 0.5rem; font-weight: 400;
 button.linkish { background: none; border: 0; padding: 0; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; min-height: 0; }
 .unit-note { color: #1849ba; font-weight: 500; font-size: 0.92rem; margin-top: 0.5rem; }
 .add-unit { margin: 1rem 0 0.5rem; }
+.note-row { display: flex; align-items: center; gap: 0.6rem; padding: 0.45rem 0; border-bottom: 1px solid #eef0f3; margin-bottom: 0.6rem; }
+.notes-panel .card { max-width: 40rem; }
 .unit-actions { display: flex; gap: 0.4rem; margin-top: 0.6rem; flex-wrap: wrap; }
 .down-banner { color: #7a7777; font-weight: 800; padding: 0.8rem 0 0.3rem; }
 .countdown { font-variant-numeric: tabular-nums; }

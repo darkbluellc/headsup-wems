@@ -39,6 +39,11 @@ drive the TVs and report their health back.
   role has it); QR editors can do it once "QR editors can add a unit for a day" is ticked
   in Settings. A one-off unit shows on every screen; a hidden unit shows on screens that
   show all units or list it.
+- **Notes from QR editors**: with "QR editors can add notes" ticked in Settings, the QR
+  edit page gets a "Notes on the screens" section. A QR editor can add a note for the
+  scanned screen's station or for every screen, for up to a month, and remove notes that
+  were added this way (never notes written on the admin Notes page). Each carries the
+  name of whoever added it.
 - **Holiday colors**: an admin can tick holidays in Settings (New Year's, Lunar New Year,
   Valentine's Day, Mardi Gras, St. Patrick's Day, Easter, Patriots' Day, EMS Week,
   Memorial Day, Pride Month, Juneteenth, Independence Day, Halloween, Veterans Day,

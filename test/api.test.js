@@ -448,6 +448,70 @@ test('screens can be forced light or dark, and get their station\'s notes', asyn
     assert.equal((await admin.patch(`/api/admin/screens/${screen.id}`, { theme: 'sepia' })).status, 400);
 });
 
+test('QR editors can add notes when the option is on, and remove only notes added that way', async (t) => {
+    const app = await start();
+    t.after(app.stop);
+    const admin = await app.admin();
+    const { screen, screenToken } = await app.seed(admin);
+    const main = (await admin.post('/api/admin/locations', { name: 'Main St' })).data;
+    const wells = (await admin.post('/api/admin/locations', { name: 'Wells St' })).data;
+    await admin.patch(`/api/admin/screens/${screen.id}`, { locationId: main.id });
+    const adminNote = (await admin.post('/api/admin/announcements', { body: 'Agency-wide note' })).data;
+    await admin.post('/api/admin/announcements', { body: 'Wells St only', locationId: wells.id });
+    const onScreen = async () => (await app.client().get(`/api/screen/${screenToken}/board`)).data.board.announcements.map((a) => `${a.scope}: ${a.body}`);
+    const today = time.formatDate(new Date());
+
+    const phone = (await app.scan(screen.id)).client;
+    assert.equal((await phone.get('/api/session')).data.qrNotes, false);
+    assert.equal((await phone.get('/api/notes')).status, 403, 'off until an admin turns it on');
+    await admin.patch('/api/admin/settings', { qr_add_notes: '1' });
+    assert.equal((await phone.get('/api/session')).data.qrNotes, true);
+    assert.equal((await admin.get('/api/session')).data.qrNotes, false, 'the option is for QR editors');
+    assert.equal((await admin.get('/api/notes')).status, 403);
+
+    // They see what the scanned screen shows: agency-wide notes and its own station's.
+    let seen = (await phone.get('/api/notes')).data;
+    assert.deepEqual(seen.station, { id: main.id, name: 'Main St' });
+    assert.deepEqual(seen.notes.map((n) => [n.body, n.scope, n.removable]), [['Agency-wide note', 'agency', false]]);
+
+    assert.equal((await phone.post('/api/notes', { body: 'Oxygen delivery at 14:00' })).status, 428, 'a name is needed first');
+    await phone.post('/api/session/name', { name: 'Okafor, Sam' });
+    assert.equal((await phone.post('/api/notes', { body: '   ' })).status, 400);
+    assert.equal((await phone.post('/api/notes', { body: 'x', lastDay: time.addDays(today, 40) })).status, 400, 'at most a month');
+    assert.equal((await phone.post('/api/notes', { body: 'x', lastDay: time.addDays(today, -1) })).status, 400);
+    assert.equal((await phone.post('/api/notes', { body: '  Oxygen   delivery at 14:00 ' })).status, 200);
+    assert.equal((await phone.post('/api/notes', { body: 'Road race Sunday', scope: 'agency', lastDay: time.addDays(today, 6) })).status, 200);
+    assert.deepEqual(await onScreen(), ['agency: Agency-wide note', 'agency: Road race Sunday', 'station: Oxygen delivery at 14:00']);
+
+    // The admin Notes page shows who added them, and the audit log has the editor's name.
+    const stored = (await admin.get('/api/admin/announcements')).data;
+    const oxygen = stored.find((a) => a.body === 'Oxygen delivery at 14:00');
+    assert.deepEqual([oxygen.qr_author, oxygen.location_id, oxygen.end_date], ['Okafor, Sam', main.id, today]);
+    assert.equal(stored.find((a) => a.body === 'Road race Sunday').location_id, null);
+    assert.ok((await admin.get('/api/admin/audit')).data.some((r) => r.action === 'announcement.create' && r.actor_name.startsWith('Okafor, Sam (QR')));
+
+    // Another phone can remove a note added from a phone, but not the admin's.
+    const other = (await app.scan(screen.id)).client;
+    await other.post('/api/session/name', { name: 'Chen, Morgan' });
+    seen = (await other.get('/api/notes')).data;
+    assert.deepEqual(seen.notes.map((n) => [n.body, n.removable, n.author]), [
+        ['Agency-wide note', false, null], ['Road race Sunday', true, 'Okafor, Sam'], ['Oxygen delivery at 14:00', true, 'Okafor, Sam']]);
+    assert.equal((await other.del(`/api/notes/${adminNote.id}`)).status, 403);
+    assert.equal((await other.del(`/api/notes/${oxygen.id}`)).status, 200);
+    assert.equal((await other.del(`/api/notes/${oxygen.id}`)).status, 404);
+    assert.deepEqual(await onScreen(), ['agency: Agency-wide note', 'agency: Road race Sunday']);
+
+    // A screen with no station can only add agency-wide notes; there is a cap on phone notes.
+    await admin.patch(`/api/admin/screens/${screen.id}`, { locationId: null });
+    await other.post('/api/notes', { body: 'No station here', scope: 'station' });
+    assert.equal((await admin.get('/api/admin/announcements')).data.find((a) => a.body === 'No station here').location_id, null);
+    for (let i = 0; i < 6; i++) assert.equal((await other.post('/api/notes', { body: `Filler ${i}` })).status, 200);
+    assert.equal((await other.post('/api/notes', { body: 'One too many' })).status, 409);
+
+    await admin.patch('/api/admin/settings', { qr_add_notes: '0' });
+    assert.equal((await other.post('/api/notes', { body: 'Too late' })).status, 403);
+});
+
 test('a unit can be filled from an external schedule (medical director)', async (t) => {
     // A stand-in for the schedule service.
     const calls = [];

@@ -94,6 +94,7 @@ export function BoardEditor({ session, socket, onAuthLost }) {
                 <div class="add-unit">
                     <button onClick=${() => setSheet({ type: 'addUnit' })}>+ Add a unit for this day</button>
                 </div>`}
+            ${session.qrNotes && html`<${NotesPanel} session=${session} socket=${socket} fail=${fail} />`}
             ${sheet && sheet.type === 'addUnit' && html`
                 <${AddUnitSheet} board=${board} date=${date} actions=${actions} close=${() => setSheet(null)} />`}
             ${sheet && sheet.type === 'slot' && html`
@@ -255,6 +256,98 @@ function SlotSheet({ unit, slot, defaults, people, actions, close }) {
                     ${slot && slot.person && html`<button type="button" disabled=${busy}
                         onClick=${() => go(() => actions.saveSlot(unit, slot, { person: null }))}>Mark OPEN</button>`}
                     <button type="submit" class="primary" disabled=${busy}>Save</button>
+                </div>
+            </form>
+        <//>`;
+}
+
+// Notes on the screens' notes panel, for QR editors when the setting for it is on: the
+// notes the scanned screen shows, adding one, and removing ones added this way.
+const NOTE_LENGTHS = [[0, 'Today only'], [1, 'Through tomorrow'], [6, 'For a week'], [30, 'For a month']];
+function NotesPanel({ session, socket, fail }) {
+    const [data, setData] = useState(null);
+    const [adding, setAdding] = useState(false);
+    const load = useCallback(() => api('GET', '/api/notes').then(setData).catch(fail), [fail]);
+    useEffect(() => {
+        load();
+        socket.on('board:changed', load);
+        return () => socket.off('board:changed', load);
+    }, []);
+    if (!data) return null;
+    const day = (d) => parseDate(d).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+    const shown = (n) => [
+        n.scope === 'station' && data.station ? `Screens at ${data.station.name}` : 'Every screen',
+        n.startDate && n.startDate > data.today ? `from ${day(n.startDate)}` : null,
+        !n.endDate ? 'until removed' : n.endDate === data.today ? 'today only' : `through ${day(n.endDate)}`,
+        n.author ? `added by ${n.author}` : null,
+    ].filter(Boolean).join(' · ');
+    const remove = (n) => confirm('Remove this note from the screens?')
+        && api('DELETE', `/api/notes/${n.id}`).then(load).catch(fail);
+    return html`
+        <div class="notes-panel">
+            <div class="section-title">Notes on the screens</div>
+            <div class="card">
+                ${data.notes.map((n) => html`
+                    <div class="note-row" key=${n.id}>
+                        <div class="grow">
+                            <div>${n.body}</div>
+                            <div class="hint" style="margin:0">${shown(n)}</div>
+                        </div>
+                        ${n.removable && html`<button class="small danger" aria-label=${`Remove note: ${n.body}`} onClick=${() => remove(n)}>Remove</button>`}
+                    </div>`)}
+                ${!data.notes.length && html`<p class="muted" style="margin:0 0 0.6rem">No notes right now.</p>`}
+                <button class="small" onClick=${() => setAdding(true)}>+ Add note</button>
+            </div>
+            ${adding && html`<${NoteSheet} data=${data} session=${session} fail=${fail} close=${() => setAdding(false)}
+                done=${() => { setAdding(false); load(); }} />`}
+        </div>`;
+}
+
+function NoteSheet({ data, fail, close, done }) {
+    const [body, setBody] = useState('');
+    const [scope, setScope] = useState(data.station ? 'station' : 'agency');
+    const [days, setDays] = useState('0');
+    const [busy, setBusy] = useState(false);
+    const save = async (e) => {
+        e.preventDefault();
+        if (!body.trim()) return;
+        setBusy(true);
+        try {
+            await api('POST', '/api/notes', { body, scope, lastDay: addDays(data.today, Number(days)) });
+            done();
+        } catch (err) {
+            fail(err);
+            setBusy(false);
+        }
+    };
+    return html`
+        <${Sheet} title="Add a note to the screens" close=${close}>
+            <form onSubmit=${save}>
+                <div class="field">
+                    <label for="note-body">Note</label>
+                    <textarea id="note-body" rows="3" maxlength="300" required value=${body} onInput=${(e) => setBody(e.target.value)}
+                        placeholder="e.g. Bay 2 door is being repaired; use bay 1"></textarea>
+                </div>
+                <div class="row">
+                    ${data.station && html`
+                        <div class="field grow">
+                            <label for="note-scope">Show on</label>
+                            <select id="note-scope" value=${scope} onChange=${(e) => setScope(e.target.value)}>
+                                <option value="station">Screens at ${data.station.name}</option>
+                                <option value="agency">Every screen</option>
+                            </select>
+                        </div>`}
+                    <div class="field grow">
+                        <label for="note-days">Keep it up</label>
+                        <select id="note-days" value=${days} onChange=${(e) => setDays(e.target.value)}>
+                            ${NOTE_LENGTHS.map(([n, label]) => html`<option key=${n} value=${String(n)}>${label}</option>`)}
+                        </select>
+                    </div>
+                </div>
+                ${!data.station && html`<p class="hint">This note goes on every screen.</p>`}
+                <div class="row end" style="margin-top:1rem">
+                    <button type="button" onClick=${close}>Cancel</button>
+                    <button type="submit" class="primary" disabled=${busy}>Add note</button>
                 </div>
             </form>
         <//>`;

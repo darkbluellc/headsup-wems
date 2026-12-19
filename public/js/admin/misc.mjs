@@ -107,7 +107,7 @@ export function NotesPage() {
             <div class="table-wrap"><table class="list">
                 <thead><tr><th>Note</th><th>Where</th><th>Shown</th><th></th></tr></thead>
                 <tbody>${list.map((a) => html`
-                    <tr key=${a.id}><td>${a.body}</td>
+                    <tr key=${a.id}><td>${a.body}${a.qr_author && html`<div class="hint" style="margin:0">Added from a phone by ${a.qr_author}</div>`}</td>
                         <td>${a.location_id ? html`<span class="pill bls">${a.location_name}</span>` : html`<span class="pill">Agency-wide</span>`}</td>
                         <td style="white-space:nowrap">${range(a)}</td>
                         <td class="actions">
@@ -250,6 +250,11 @@ export function SettingsPage() {
                 onChange=${(v) => setF({ ...f, qr_add_units: v ? '1' : '0' })} />
             <p class="hint" style="margin:-0.2rem 0 0.9rem">Lets people who scan a screen's code put a hidden unit, or a one-off unit they name,
                 on the board for one day. Signed-in users need the permission for it (Access page).</p>
+            <${Check} label="QR editors can add notes" checked=${f.qr_add_notes === '1'}
+                onChange=${(v) => setF({ ...f, qr_add_notes: v ? '1' : '0' })} />
+            <p class="hint" style="margin:-0.2rem 0 0.9rem">Lets people who scan a screen's code add a note to the notes panel, for that
+                screen's station or for every screen, for up to a month. They can remove notes added this way, but not notes written
+                on the Notes page.</p>
             <${Field} label="Title of the notes panel"><input value=${f.announcements_title} onInput=${set('announcements_title')} required maxlength="40" /><//>
             <div class="row">
                 <div class="grow"><${Field} label="Weather latitude"><input value=${f.weather_lat} onInput=${set('weather_lat')} inputmode="decimal" /><//></div>

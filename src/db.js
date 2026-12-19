@@ -295,6 +295,11 @@ const MIGRATIONS = [
     UPDATE roles SET permissions = permissions || '["board.add_units"]'::jsonb
         WHERE name = 'Scheduler' AND NOT permissions @> '["board.add_units"]'::jsonb;
     `,
+    // A note added from the QR edit page carries the name its author gave; NULL for notes
+    // written on the admin Notes page. QR editors can remove only notes that have one.
+    `
+    ALTER TABLE announcements ADD COLUMN qr_author TEXT;
+    `,
 ];
 
 const DEFAULT_SETTINGS = {
