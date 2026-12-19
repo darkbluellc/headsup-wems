@@ -125,6 +125,7 @@ module.exports = function adminRoutes(ctx) {
     }
     const unitParams = (u) => [u.name, u.kind, u.section_id, u.default_vehicle_id, u.day_start, u.feed_url, u.feed_api_key, u.feed_groups, u.active];
 
+    const MAX_SEAT_SHIFTS = 6;
     function cleanTemplates(list) {
         if (!Array.isArray(list)) throw bad('templates must be a list');
         return list.map((t, i) => {
@@ -135,11 +136,19 @@ module.exports = function adminRoutes(ctx) {
             if (!Number.isInteger(seats) || seats < 1 || seats > 12) throw bad(`Shift ${i + 1}: crew size must be 1 to 12`);
             let seatTimes = null;
             if (Array.isArray(t.seatTimes) && t.seatTimes.some(Boolean)) {
+                // Each crew member: nothing (the shift's times), one start and end, or a list
+                // of them when their day is cut into different shifts than the others'.
                 seatTimes = Array.from({ length: seats }, (_, s) => {
                     const st = t.seatTimes[s];
-                    if (!st) return null;
-                    if (!isTime(st.start) || !isTime(st.end)) throw bad(`Shift ${i + 1}: crew member ${s + 1} needs a start and end time`);
-                    return st.start === t.start && st.end === t.end ? null : { start: st.start, end: st.end };
+                    const ranges = Array.isArray(st) ? st : (st ? [st] : []);
+                    if (!ranges.length) return null;
+                    if (ranges.length > MAX_SEAT_SHIFTS) throw bad(`Shift ${i + 1}: crew member ${s + 1} can have at most ${MAX_SEAT_SHIFTS} shifts`);
+                    const clean = ranges.map((r) => {
+                        if (!r || !isTime(r.start) || !isTime(r.end)) throw bad(`Shift ${i + 1}: crew member ${s + 1} needs a start and end time`);
+                        return { start: r.start, end: r.end };
+                    });
+                    if (clean.length > 1) return clean;
+                    return clean[0].start === t.start && clean[0].end === t.end ? null : clean[0];
                 });
                 if (!seatTimes.some(Boolean)) seatTimes = null;
             }

@@ -1,5 +1,5 @@
 import { html, useState, api, act, useLoad, Modal, Field, Check, FormButtons, PageHead } from './ui.mjs';
-import { DAY_NAMES, fmtRange, fmtDateTime } from '../common.mjs';
+import { DAY_NAMES, fmtRange, fmtDateTime, minutes } from '../common.mjs';
 import { TimeInput } from '../time-input.mjs';
 
 const KINDS = { als: 'ALS', bls: 'BLS', command: 'Command', other: 'Other' };
@@ -199,32 +199,62 @@ function blankShift(dayStart) {
     return { days: 127, start: dayStart, end: `${String((h + 8) % 24).padStart(2, '0')}:${String(m).padStart(2, '0')}`, seats: 2, seatTimes: null };
 }
 
+// One crew member's own shifts as a list of { start, end }. Stored, a member has nothing
+// (the shift's times), one start and end, or several.
+function memberShifts(st, t) {
+    const own = Array.isArray(st) ? st : (st ? [st] : []);
+    return (own.length ? own : [{ start: t.start, end: t.end }]).map((r) => ({ start: r.start, end: r.end }));
+}
+
+// The shift offered after `last`: it starts when that one ends and runs just as long.
+function followingShift(last) {
+    if (!last.start || !last.end) return { start: '', end: '' };
+    const length = (minutes(last.end) - minutes(last.start) + 1440) % 1440 || 480;
+    const end = (minutes(last.end) + length) % 1440;
+    return { start: last.end, end: `${String(Math.floor(end / 60)).padStart(2, '0')}:${String(end % 60).padStart(2, '0')}` };
+}
+
+const MAX_MEMBER_SHIFTS = 6;
+
 function ShiftsModal({ unit, dayStart, close }) {
     const [list, setList] = useState(null);
-    useLoad(async () => setList(await api('GET', `/api/admin/units/${unit.id}/templates`)));
+    // While "different times" is on, `seatTimes` holds a list of shifts for every member.
+    useLoad(async () => setList((await api('GET', `/api/admin/units/${unit.id}/templates`)).map((t) => ({
+        ...t, seatTimes: t.seatTimes ? Array.from({ length: t.seats }, (_, s) => memberShifts(t.seatTimes[s], t)) : null,
+    }))));
     if (!list) return null;
     const patch = (i, p) => setList(list.map((t, j) => (j === i ? { ...t, ...p } : t)));
+    const blank = (r) => !r.start || !r.end;
+    // With members on their own times, the shift itself takes the first member's first shift.
+    const own = (t) => (t.seatTimes && !blank(t.seatTimes[0][0]) ? { start: t.seatTimes[0][0].start, end: t.seatTimes[0][0].end } : {});
     const save = (e) => {
         e.preventDefault();
-        if (list.some((t) => !t.start || !t.end || (t.seatTimes || []).some((st) => st && (!st.start || !st.end)))) return;
-        act(() => api('PUT', `/api/admin/units/${unit.id}/templates`, { templates: list }), 'Standard shifts saved').then((ok) => ok && close());
+        if (list.some((t) => (t.seatTimes ? t.seatTimes.some((m) => m.some(blank)) : blank(t)))) return;
+        const templates = list.map((t) => ({ ...t, ...own(t) }));
+        act(() => api('PUT', `/api/admin/units/${unit.id}/templates`, { templates }), 'Standard shifts saved').then((ok) => ok && close());
     };
     const toggleStagger = (i, on) => {
         const t = list[i];
-        patch(i, { seatTimes: on ? Array.from({ length: t.seats }, () => ({ start: t.start, end: t.end })) : null });
+        patch(i, on
+            ? { seatTimes: Array.from({ length: t.seats }, () => [{ start: t.start, end: t.end }]) }
+            : { ...own(t), seatTimes: null });
     };
     const setSeats = (i, n) => {
         const t = list[i];
         const seats = Math.max(1, Math.min(12, Number(n) || 1));
         patch(i, {
             seats,
-            seatTimes: t.seatTimes ? Array.from({ length: seats }, (_, s) => t.seatTimes[s] || { start: t.start, end: t.end }) : null,
+            // A new member starts with the same shifts as the first.
+            seatTimes: t.seatTimes ? Array.from({ length: seats }, (_, s) => t.seatTimes[s] || t.seatTimes[0].map((r) => ({ ...r }))) : null,
         });
     };
-    const setSeatTime = (i, s, k, v) => {
-        const seatTimes = list[i].seatTimes.map((st, x) => (x === s ? { ...(st || { start: list[i].start, end: list[i].end }), [k]: v } : st));
-        patch(i, { seatTimes });
+    const setMember = (i, s, shifts) => patch(i, { seatTimes: list[i].seatTimes.map((m, x) => (x === s ? shifts : m)) });
+    const setSeatTime = (i, s, x, k, v) => setMember(i, s, list[i].seatTimes[s].map((r, y) => (y === x ? { ...r, [k]: v } : r)));
+    const addSeatShift = (i, s) => {
+        const shifts = list[i].seatTimes[s];
+        setMember(i, s, [...shifts, followingShift(shifts[shifts.length - 1])]);
     };
+    const removeSeatShift = (i, s, x) => setMember(i, s, list[i].seatTimes[s].filter((_, y) => y !== x));
 
     return html`
         <${Modal} title=${`${unit.name}: standard shifts`} close=${close} wide>
@@ -247,22 +277,41 @@ function ShiftsModal({ unit, dayStart, close }) {
                             ${DAY_SETS.map(([label, mask]) => html`
                                 <button type="button" class="small" key=${label} onClick=${() => patch(i, { days: mask })}>${label}</button>`)}
                         </div>
-                        <div class="times">
-                            <label>Starts<${TimeInput} value=${t.start} onChange=${(v) => patch(i, { start: v })} /></label>
-                            <label>Ends<${TimeInput} value=${t.end} onChange=${(v) => patch(i, { end: v })} /></label>
+                        <div class=${`times ${t.seatTimes ? 'size-only' : ''}`}>
+                            ${!t.seatTimes && html`
+                                <label>Starts<${TimeInput} value=${t.start} onChange=${(v) => patch(i, { start: v })} /></label>
+                                <label>Ends<${TimeInput} value=${t.end} onChange=${(v) => patch(i, { end: v })} /></label>`}
                             <label>Crew size<input type="number" min="1" max="12" required value=${t.seats} onInput=${(e) => setSeats(i, e.target.value)} /></label>
                         </div>
                         <div class="row" style="margin-top:0.6rem">
-                            <${Check} label="Crew members start or end at different times" checked=${Boolean(t.seatTimes)} onChange=${(on) => toggleStagger(i, on)} />
+                            <${Check} label="Crew members have different times or shift lengths" checked=${Boolean(t.seatTimes)} onChange=${(on) => toggleStagger(i, on)} />
                             <span class="grow"></span>
                             <button type="button" class="small danger" onClick=${() => setList(list.filter((_, j) => j !== i))}>Remove shift</button>
                         </div>
-                        ${t.seatTimes && t.seatTimes.map((st, s) => html`
-                            <div class="seat" key=${s}>
-                                <span class="muted">Member ${s + 1}</span>
-                                <${TimeInput} aria-label=${`Member ${s + 1} start`} value=${(st || t).start} onChange=${(v) => setSeatTime(i, s, 'start', v)} />
-                                <${TimeInput} aria-label=${`Member ${s + 1} end`} value=${(st || t).end} onChange=${(v) => setSeatTime(i, s, 'end', v)} />
-                            </div>`)}
+                        ${t.seatTimes && html`
+                            <p class="hint" style="margin:0.5rem 0 0">Give each crew member their own times. Use “+ Another shift” when
+                                one member's day is cut into more shifts than another's, such as three 8-hour shifts beside two 12-hour shifts.</p>
+                            ${t.seatTimes.map((shifts, s) => html`
+                                <div class="seat" key=${s}>
+                                    <span class="muted">Member ${s + 1}</span>
+                                    <div class="seat-shifts">
+                                        ${shifts.map((r, x) => html`
+                                            <span class="seat-shift" key=${x}>
+                                                <${TimeInput} aria-label=${`Member ${s + 1} shift ${x + 1} start`} value=${r.start}
+                                                    onChange=${(v) => setSeatTime(i, s, x, 'start', v)} />
+                                                <span class="muted">to</span>
+                                                <${TimeInput} aria-label=${`Member ${s + 1} shift ${x + 1} end`} value=${r.end}
+                                                    onChange=${(v) => setSeatTime(i, s, x, 'end', v)} />
+                                                ${shifts.length > 1 && html`
+                                                    <button type="button" class="small" title="Remove this shift"
+                                                        aria-label=${`Remove member ${s + 1} shift ${x + 1}`}
+                                                        onClick=${() => removeSeatShift(i, s, x)}>×</button>`}
+                                            </span>`)}
+                                        ${shifts.length < MAX_MEMBER_SHIFTS && html`
+                                            <button type="button" class="small" aria-label=${`Add another shift for member ${s + 1}`}
+                                                onClick=${() => addSeatShift(i, s)}>+ Another shift</button>`}
+                                    </div>
+                                </div>`)}`}
                     </div>`)}
                 ${!list.length && html`<div class="empty-state" style="margin-bottom:0.7rem">No standard shifts. This unit starts each day empty.</div>`}
                 <button type="button" onClick=${() => setList([...list, blankShift(dayStart)])}>+ Add shift</button>
@@ -271,7 +320,7 @@ function ShiftsModal({ unit, dayStart, close }) {
                     ${DAY_NAMES.map((d, bit) => html`
                         <div key=${d}><b>${d}</b>
                             ${list.filter((t) => t.days & (1 << bit)).flatMap((t) => (t.seatTimes
-                                ? t.seatTimes.map((st) => fmtRange((st || t).start, (st || t).end))
+                                ? t.seatTimes.flatMap((shifts) => shifts.map((r) => fmtRange(r.start, r.end)))
                                 : [`${fmtRange(t.start, t.end)}${t.seats > 1 ? ` ×${t.seats}` : ''}`]))
                                 .map((line, k) => html`<div key=${k} style="padding:0;min-height:0;background:none">${line}</div>`)}
                         </div>`)}

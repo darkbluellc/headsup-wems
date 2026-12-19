@@ -31,14 +31,16 @@ module.exports = function boardService(db, settings, feeds = null) {
             if (!(t.days & bit)) continue;
             const seatTimes = Array.isArray(t.seat_times) ? t.seat_times : null;
             for (let i = 0; i < t.seats; i++) {
+                // A seat has the shift's times, its own, or several shifts of its own.
                 const st = seatTimes && seatTimes[i];
-                const custom = st && isTime(st.start) && isTime(st.end);
-                out.push({
-                    key: `t${t.id}s${i}`,
-                    start: custom ? st.start : t.start_time,
-                    end: custom ? st.end : t.end_time,
+                const own = (Array.isArray(st) ? st : [st]).filter((r) => r && isTime(r.start) && isTime(r.end));
+                const ranges = own.length ? own : [{ start: t.start_time, end: t.end_time }];
+                ranges.forEach((r, j) => out.push({
+                    key: j ? `t${t.id}s${i}r${j}` : `t${t.id}s${i}`,
+                    start: r.start,
+                    end: r.end,
                     person: null,
-                });
+                }));
             }
         }
         return out;

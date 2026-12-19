@@ -178,6 +178,31 @@ test('a shift still running when the day rolls over stays on the board until it 
     assert.equal((await board.getLiveBoard({ now: at(2026, 12, 18, 6, 30) })).units[0].slots.length, 2);
 });
 
+test('one crew member on 12-hour shifts beside one on 8-hour shifts', async (t) => {
+    const { board, unitId, tpl } = await setup(t);
+    await tpl(unitId, WEEKDAYS, '07:00', '19:00', 2, [
+        [{ start: '07:00', end: '19:00' }, { start: '19:00', end: '07:00' }],
+        [{ start: '07:00', end: '15:00' }, { start: '15:00', end: '23:00' }, { start: '23:00', end: '07:00' }],
+    ]);
+    await tpl(unitId, WEEKEND, '07:00', '19:00', 2, [null, { start: '09:00', end: '19:00' }], 1);
+    assert.deepEqual(await day(board, MON),
+        ['07:00-19:00:OPEN', '07:00-15:00:OPEN', '15:00-23:00:OPEN', '19:00-07:00:OPEN', '23:00-07:00:OPEN']);
+    assert.deepEqual(await day(board, SAT), ['07:00-19:00:OPEN', '09:00-19:00:OPEN'], 'one start and end per member still works');
+
+    // Each of a member's shifts is a seat of its own, with its own key.
+    const slots = (await board.getBoard(MON)).units[0].slots;
+    assert.equal(new Set(slots.map((s) => s.key)).size, 5);
+    await board.updateSlot(MON, unitId, slots[2].key, { person: 'Chen, Morgan' });
+    await board.updateSlot(MON, unitId, slots[3].key, { person: 'Rivera, Alex' });
+    assert.deepEqual(await day(board, MON),
+        ['07:00-19:00:OPEN', '07:00-15:00:OPEN', '15:00-23:00:Chen, Morgan', '19:00-07:00:Rivera, Alex', '23:00-07:00:OPEN']);
+
+    // 06:30 the next morning (the day began at 06:00): both overnight shifts are still on.
+    const live = (await board.getLiveBoard({ now: at(2026, 12, 15, 6, 30) })).units[0].slots;
+    assert.deepEqual(live.filter((s) => s.carry).map((s) => `${s.start}-${s.end}:${s.person || 'OPEN'}`),
+        ['19:00-07:00:Rivera, Alex', '23:00-07:00:OPEN']);
+});
+
 test('screens show agency-wide notes plus the notes for their own station', async (t) => {
     const { db, board } = await setup(t);
     const loc = async (name) => (await db.run('INSERT INTO locations (name) VALUES (?) RETURNING id', name)).rows[0].id;

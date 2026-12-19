@@ -280,6 +280,30 @@ test('the saved roster can be edited and a fix reaches the board', async (t) => 
     assert.equal((await admin.get(`/api/board/${today}`)).data.units[0].slots[0].person, 'Kowalski, Ada', 'removing from the roster leaves the board alone');
 });
 
+test('standard shifts: a crew member can have several shifts of their own', async (t) => {
+    const app = await start();
+    t.after(app.stop);
+    const admin = await app.admin();
+    const { unit } = await app.seed(admin);
+    const put = (templates) => admin.call('PUT', `/api/admin/units/${unit.id}/templates`, { templates });
+    const twelves = [{ start: '07:00', end: '19:00' }, { start: '19:00', end: '07:00' }];
+    const eights = [{ start: '07:00', end: '15:00' }, { start: '15:00', end: '23:00' }, { start: '23:00', end: '07:00' }];
+
+    assert.equal((await put([{ days: 127, start: '07:00', end: '19:00', seats: 3, seatTimes: [twelves, eights, [{ start: '07:00', end: '19:00' }]] }])).status, 200);
+    const [saved] = (await admin.get(`/api/admin/units/${unit.id}/templates`)).data;
+    assert.deepEqual(saved.seatTimes, [twelves, eights, null], 'a member on the shift\'s own times is stored as nothing');
+    const board = (await admin.get(`/api/board/${app.ctx.today()}`)).data.units[0];
+    assert.deepEqual(board.slots.map((s) => `${s.start}-${s.end}`),
+        ['07:00-19:00', '07:00-15:00', '07:00-19:00', '15:00-23:00', '19:00-07:00', '23:00-07:00']);
+
+    const bad = await put([{ days: 127, start: '07:00', end: '19:00', seats: 2, seatTimes: [twelves, [{ start: '07:00', end: '' }]] }]);
+    assert.equal(bad.status, 400);
+    assert.match(bad.data.error, /crew member 2 needs a start and end time/);
+    const many = await put([{ days: 127, start: '07:00', end: '19:00', seats: 1, seatTimes: [Array.from({ length: 7 }, () => twelves[0])] }]);
+    assert.equal(many.status, 400);
+    assert.match(many.data.error, /at most 6 shifts/);
+});
+
 test('logos: one for the whole agency, with per-screen overrides', async (t) => {
     const app = await start();
     t.after(app.stop);

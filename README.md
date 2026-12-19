@@ -29,7 +29,8 @@ drive the TVs and report their health back.
   or after clearing cookies. Every change is written to the audit log.
 - **Standard shifts**: each unit has standard shifts per day of the week (set several days
   at once), each with a crew size. A shift can give individual crew members their own
-  start and end times. Any single day can then be changed on the board (different times
+  times, including a different number of shifts (one on two 12-hour shifts beside one on
+  three 8-hour shifts). Any single day can then be changed on the board (different times
   for one person, extra people, a swapped vehicle, unit down) without touching the standard.
 - **Saved names**: every name put on the board is remembered and offered as a one-tap
   suggestion. Admins can add, fix and remove names.
