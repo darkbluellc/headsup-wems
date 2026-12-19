@@ -39,7 +39,7 @@ function NamePrompt({ current, onDone, onCancel }) {
             <form onSubmit=${submit}>
                 <div class="field">
                     <label for="name">Your name</label>
-                    <input id="name" value=${name} onInput=${(e) => setName(e.target.value)} autocomplete="name" required minlength="2" maxlength="60" autofocus />
+                    <input id="name" value=${name} onInput=${(e) => setName(e.target.value)} autocomplete="name" autocorrect="off" autocapitalize="words" required minlength="2" maxlength="60" autofocus />
                 </div>
                 ${error && html`<p class="error">${error}</p>`}
                 <button class="primary" type="submit" style="width:100%">Continue</button>

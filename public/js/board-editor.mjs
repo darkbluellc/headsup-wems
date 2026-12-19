@@ -251,7 +251,8 @@ function NameInput({ id, value, onChange, people }) {
                 aria-controls=${`${id}-list`} aria-activedescendant=${shown && active >= 0 ? `${id}-option-${active}` : undefined}
                 onInput=${(e) => { onChange(e.target.value); setOpen(true); setActive(-1); }}
                 onFocus=${() => setOpen(true)} onClick=${() => setOpen(true)} onBlur=${() => setTimeout(close, 150)} onKeyDown=${onKeyDown}
-                placeholder="Last, First — leave empty for OPEN" autocomplete="off" autocapitalize="words" maxlength="80" />
+                placeholder="Last, First — leave empty for OPEN" autocomplete="off" autocorrect="off" spellcheck=${false}
+                autocapitalize="words" maxlength="80" />
             ${shown && html`
                 <ul id=${`${id}-list`} class="name-list" role="listbox" aria-label="Saved names" ref=${list}
                     style=${room ? `max-height: min(13.4rem, ${room}px)` : ''}>

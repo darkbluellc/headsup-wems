@@ -68,11 +68,11 @@ label.check { display: flex; align-items: center; gap: 0.5rem; font-weight: 400;
    when a phone has it up (see trackVisibleArea in common.mjs), the whole window otherwise. */
 .backdrop { position: fixed; left: 0; right: 0; top: var(--visible-top, 0px); height: var(--visible-height, 100%); background: rgba(15, 20, 30, 0.5); display: flex; align-items: flex-end; justify-content: center; z-index: 20;
   box-shadow: 0 0 0 100vmax rgba(15, 20, 30, 0.5); /* dims what is outside it too, while the keyboard slides */ }
-.sheet { background: var(--card); width: 100%; max-width: 560px; border-radius: 16px 16px 0 0; padding: 1.1rem 1.1rem 1.4rem; max-height: 92%; overflow: auto; }
+.sheet { background: var(--card); width: 100%; max-width: 560px; border-radius: 16px 16px 0 0; padding: 1.1rem 1.1rem 1.4rem; max-height: calc(100% - 0.5rem); overflow: auto; }
 .sheet h2 { font-size: 1.15rem; margin-bottom: 0.9rem; }
 @media (min-width: 640px) {
   .backdrop { align-items: center; }
-  .sheet { border-radius: 16px; }
+  .sheet { border-radius: 16px; max-height: 92%; }
   .sheet.wide { max-width: 760px; }
 }
 
