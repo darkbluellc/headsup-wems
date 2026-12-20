@@ -111,6 +111,7 @@ body.holiday #time { color: var(--header-fg); }
 #footer h1 { margin: 0 0 0.2rem; font-size: 1.05rem; font-weight: 700; color: var(--accent); }
 #notes-body p { margin: 0; padding: 0.2rem 0; font-size: 0.95rem; border-bottom: 1px solid rgba(128, 128, 128, 0.2); }
 #notes-body p:last-child { border-bottom: 0; }
+#notes-body p.none { color: var(--muted); }
 /* Station notes get a marker so they read apart from the agency-wide ones. */
 #notes-body p.station { border-left: 0.18rem solid var(--note); padding-left: 0.45rem; }
 #weather-body { display: flex; gap: 1.2rem; align-items: flex-start; font-size: 0.85rem; }

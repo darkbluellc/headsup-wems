@@ -80,14 +80,26 @@ function render() {
     if (!rows.size) display.append(el('div', 'empty', 'No units on this screen yet. Add them in the admin page.'));
     for (const row of rows.values()) display.append(row);
 
-    const notes = screen.showAnnouncements ? board.announcements : [];
-    $('notes').hidden = !notes.length;
-    $('notes-title').textContent = org.announcementsTitle || 'Notes';
-    $('notes-body').replaceChildren(...notes.map((a) => el('p', a.scope === 'station' ? 'station' : null, a.body)));
-
     renderWeather(screen.showWeather ? weather : null);
-    $('footer').hidden = $('notes').hidden && $('weather').hidden && $('qr').hidden;
+    renderNotes();
     fit();
+}
+
+// Runs after the weather is drawn. With no notes to show, the Notes column stays up with a
+// placeholder while the weather is showing, so the weather keeps its usual place instead of
+// sliding over to the left edge.
+function renderNotes() {
+    const { screen, org, board } = data;
+    const notes = screen.showAnnouncements ? board.announcements : [];
+    const placeholder = screen.showAnnouncements && !notes.length && !$('weather').hidden;
+    $('notes').hidden = !notes.length && !placeholder;
+    $('notes-title').textContent = org.announcementsTitle || 'Notes';
+    $('notes-body').replaceChildren(
+        ...(placeholder
+            ? [el('p', 'none', 'Nothing posted right now')]
+            : notes.map((a) => el('p', a.scope === 'station' ? 'station' : null, a.body))),
+    );
+    $('footer').hidden = $('notes').hidden && $('weather').hidden && $('qr').hidden;
 }
 
 function renderWeather(w) {
@@ -275,6 +287,7 @@ socket.on('weather', (w) => {
     if (!data) return;
     data.weather = w;
     renderWeather(data.screen.showWeather ? w : null);
+    renderNotes();
     fit();
 });
 socket.on('qr', (qr) => {
