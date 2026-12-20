@@ -73,6 +73,20 @@ export function BoardEditor({ session, socket, onAuthLost }) {
         takeOff: (unit) => run(() => api('DELETE', `${base}/${unit.id}`)),
     };
     const canAddUnits = session.permissions.includes('board.add_units');
+    const notes = useQrNotes(session, socket, fail);
+    const say = (text) => {
+        setToast({ text });
+        setTimeout(() => setToast(null), 3000);
+    };
+
+    // On the QR page the extra actions sit in a menu by the date; the admin Board tab has
+    // only the one, as a button under the units.
+    const qr = session.kind === 'qr';
+    const menu = !qr ? [] : [
+        board && canAddUnits && { label: 'Add a unit for this day', run: () => setSheet({ type: 'addUnit' }) },
+        notes.data && { label: 'Add a note', run: () => setSheet({ type: 'note' }) },
+        notes.data && { label: `Notes on the screens (${notes.data.notes.length})`, run: () => setSheet({ type: 'notes' }) },
+    ].filter(Boolean);
 
     const sections = board ? [...board.sections, { id: null, name: board.sections.length ? 'Other' : '' }]
         .map((s) => ({ ...s, units: board.units.filter((u) => (u.sectionId ?? null) === s.id) }))
@@ -80,7 +94,7 @@ export function BoardEditor({ session, socket, onAuthLost }) {
 
     return html`
         <div class="editor">
-            <${DateBar} session=${session} date=${date} setDate=${setDate} />
+            <${DateBar} session=${session} date=${date} setDate=${setDate} menu=${menu} />
             ${!board && html`<p class="muted">Loading…</p>`}
             ${board && !board.units.length && html`<p class="muted">No units to show yet.</p>`}
             ${sections.map((s) => html`
@@ -90,11 +104,15 @@ export function BoardEditor({ session, socket, onAuthLost }) {
                         ${s.units.map((u) => html`<${UnitCard} key=${u.id} unit=${u} open=${setSheet} />`)}
                     </div>
                 </div>`)}
-            ${board && canAddUnits && html`
+            ${board && canAddUnits && !qr && html`
                 <div class="add-unit">
                     <button onClick=${() => setSheet({ type: 'addUnit' })}>+ Add a unit for this day</button>
                 </div>`}
-            ${session.qrNotes && html`<${NotesPanel} session=${session} socket=${socket} fail=${fail} />`}
+            ${sheet && sheet.type === 'notes' && notes.data && html`
+                <${NotesSheet} data=${notes.data} reload=${notes.load} fail=${fail} add=${() => setSheet({ type: 'note' })} close=${() => setSheet(null)} />`}
+            ${sheet && sheet.type === 'note' && notes.data && html`
+                <${NoteSheet} data=${notes.data} fail=${fail} close=${() => setSheet(null)}
+                    done=${() => { setSheet(null); notes.load(); say('Note added to the screens'); }} />`}
             ${sheet && sheet.type === 'addUnit' && html`
                 <${AddUnitSheet} board=${board} date=${date} actions=${actions} close=${() => setSheet(null)} />`}
             ${sheet && sheet.type === 'slot' && html`
@@ -106,7 +124,46 @@ export function BoardEditor({ session, socket, onAuthLost }) {
         </div>`;
 }
 
-function DateBar({ session, date, setDate }) {
+// A button that drops a short list of actions under it. Closes on a choice, a tap
+// elsewhere or Escape; the arrow keys move through it.
+function Menu({ label, items }) {
+    const [open, setOpen] = useState(false);
+    const box = useRef(null);
+    useEffect(() => {
+        if (!open) return undefined;
+        const away = (e) => box.current && !box.current.contains(e.target) && setOpen(false);
+        document.addEventListener('pointerdown', away);
+        box.current.querySelector('[role="menuitem"]').focus();
+        return () => document.removeEventListener('pointerdown', away);
+    }, [open]);
+    const onKey = (e) => {
+        if (!open) return;
+        if (e.key === 'Escape') {
+            e.stopPropagation();
+            setOpen(false);
+            box.current.querySelector('button').focus();
+        } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            const all = [...box.current.querySelectorAll('[role="menuitem"]')];
+            const at = all.indexOf(document.activeElement);
+            all[(at + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length].focus();
+        }
+    };
+    const pick = (item) => {
+        setOpen(false);
+        item.run();
+    };
+    return html`
+        <div class="menu" ref=${box} onKeyDown=${onKey}>
+            <button class="small" aria-haspopup="menu" aria-expanded=${open} onClick=${() => setOpen(!open)}>${label} <span aria-hidden="true">▾</span></button>
+            ${open && html`
+                <div class="menu-list" role="menu" aria-label=${label}>
+                    ${items.map((item) => html`<button key=${item.label} role="menuitem" onClick=${() => pick(item)}>${item.label}</button>`)}
+                </div>`}
+        </div>`;
+}
+
+function DateBar({ session, date, setDate, menu = [] }) {
     const w = session.editWindow;
     const short = (d) => parseDate(d).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' });
     const label = (d) => (d === session.today ? 'Today' : d === addDays(session.today, 1) ? 'Tomorrow'
@@ -116,7 +173,10 @@ function DateBar({ session, date, setDate }) {
         for (let d = w.from; d <= w.to; d = addDays(d, 1)) days.push(d);
         return html`
             <div class="datebar">
-                <h2>${longDate(date)}</h2>
+                <div class="datebar-head">
+                    <h2>${longDate(date)}</h2>
+                    ${menu.length > 0 && html`<${Menu} label="More" items=${menu} />`}
+                </div>
                 ${days.length > 1 && html`
                     <div class="days" role="tablist" aria-label="Day to edit">
                         ${days.map((d) => html`
@@ -310,20 +370,23 @@ function SlotSheet({ unit, slot, defaults, people, actions, close }) {
 }
 
 // Notes on the screens' notes panel, for QR editors when the setting for it is on: the
-// notes the scanned screen shows, adding one, and removing ones added this way.
+// notes the scanned screen shows, adding one, and removing ones added this way. `data` is
+// null when the option is off, or an admin turned it off while this page was open (403).
 const NOTE_LENGTHS = [[0, 'Today only'], [1, 'Through tomorrow'], [6, 'For a week'], [30, 'For a month']];
-function NotesPanel({ session, socket, fail }) {
+function useQrNotes(session, socket, fail) {
     const [data, setData] = useState(null);
-    const [adding, setAdding] = useState(false);
-    // 403: an admin turned the option off while this page was open; the section just goes away.
     const load = useCallback(() => api('GET', '/api/notes').then(setData)
         .catch((err) => (err.status === 403 ? setData(null) : fail(err))), [fail]);
     useEffect(() => {
+        if (!session.qrNotes) return undefined;
         load();
         socket.on('board:changed', load);
         return () => socket.off('board:changed', load);
     }, []);
-    if (!data) return null;
+    return { data, load };
+}
+
+function NotesSheet({ data, reload, fail, add, close }) {
     const day = (d) => parseDate(d).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
     const shown = (n) => [
         n.scope === 'station' && data.station ? `Screens at ${data.station.name}` : 'Every screen',
@@ -332,25 +395,23 @@ function NotesPanel({ session, socket, fail }) {
         n.author ? `added by ${n.author}` : null,
     ].filter(Boolean).join(' · ');
     const remove = (n) => confirm('Remove this note from the screens?')
-        && api('DELETE', `/api/notes/${n.id}`).then(load).catch(fail);
+        && api('DELETE', `/api/notes/${n.id}`).then(reload).catch(fail);
     return html`
-        <div class="notes-panel">
-            <div class="section-title">Notes on the screens</div>
-            <div class="card">
-                ${data.notes.map((n) => html`
-                    <div class="note-row" key=${n.id}>
-                        <div class="grow">
-                            <div>${n.body}</div>
-                            <div class="hint" style="margin:0">${shown(n)}</div>
-                        </div>
-                        ${n.removable && html`<button class="small danger" aria-label=${`Remove note: ${n.body}`} onClick=${() => remove(n)}>Remove</button>`}
-                    </div>`)}
-                ${!data.notes.length && html`<p class="muted" style="margin:0 0 0.6rem">No notes right now.</p>`}
-                <button class="small" onClick=${() => setAdding(true)}>+ Add note</button>
+        <${Sheet} title="Notes on the screens" close=${close}>
+            ${data.notes.map((n) => html`
+                <div class="note-row" key=${n.id}>
+                    <div class="grow">
+                        <div>${n.body}</div>
+                        <div class="hint" style="margin:0">${shown(n)}</div>
+                    </div>
+                    ${n.removable && html`<button class="small danger" aria-label=${`Remove note: ${n.body}`} onClick=${() => remove(n)}>Remove</button>`}
+                </div>`)}
+            ${!data.notes.length && html`<p class="muted" style="margin:0 0 0.6rem">No notes right now.</p>`}
+            <div class="row end" style="margin-top:1rem">
+                <button type="button" onClick=${close}>Close</button>
+                <button type="button" class="primary" onClick=${add}>+ Add note</button>
             </div>
-            ${adding && html`<${NoteSheet} data=${data} session=${session} fail=${fail} close=${() => setAdding(false)}
-                done=${() => { setAdding(false); load(); }} />`}
-        </div>`;
+        <//>`;
 }
 
 function NoteSheet({ data, fail, close, done }) {
