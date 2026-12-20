@@ -172,7 +172,8 @@ module.exports = function boardService(db, settings, feeds = null) {
 
     // What a screen shows right now. Each unit is on its own board day (units can start
     // their day at different times), and a shift from the previous day that has not ended
-    // yet stays until it does.
+    // yet stays until it does. Each unit also carries the first shift of its next day
+    // (`nextSlots`), so the crew coming on after today's last shift is always in view.
     async function getLiveBoard({ unitIds = null, locationId = null, now = Date.now() } = {}) {
         const nowDate = new Date(now);
         const calendarDate = formatDate(nowDate);
@@ -180,7 +181,7 @@ module.exports = function boardService(db, settings, feeds = null) {
         const units = await loadUnits(unitIds, [calendarDate, addDays(calendarDate, -1), addDays(calendarDate, -2)]);
         const dateOf = new Map(units.map((u) => [u.id, boardDate(nowDate, dayStartOf(u))]));
         const dates = new Set();
-        for (const d of dateOf.values()) dates.add(d).add(addDays(d, -1));
+        for (const d of dateOf.values()) dates.add(d).add(addDays(d, -1)).add(addDays(d, 1));
         const [templates, sections, days, announcements] = await Promise.all([
             db.all('SELECT * FROM shift_templates ORDER BY sort, start_time, id'),
             db.all('SELECT * FROM sections ORDER BY sort, id'),
@@ -190,6 +191,16 @@ module.exports = function boardService(db, settings, feeds = null) {
                       AND (location_id IS NULL OR location_id = ?)
                     ORDER BY (location_id IS NOT NULL), sort, id`, calendarDate, calendarDate, locationId),
         ]);
+
+        // The seats that start a unit's day: everyone on at its earliest start time. None
+        // when the unit is not on the board that day, or is down for it.
+        const firstShift = (u, d) => {
+            if (!u.active && !(days.dayUnit(d, u.id) || {}).shown) return [];
+            const day = unitDay(u, d, days, templates);
+            if (day.status === 'down' || !day.slots.length) return [];
+            const first = Math.min(...day.slots.map((s) => s.startAt));
+            return day.slots.filter((s) => s.startAt === first).map((s) => ({ ...s, key: `n${s.key}`, next: true }));
+        };
 
         let refreshAt = Infinity;
         const out = units.map((u) => {
@@ -211,7 +222,9 @@ module.exports = function boardService(db, settings, feeds = null) {
                 .filter((s) => s.endAt > now)
                 .map((s) => ({ ...s, key: `c${s.key}`, carry: true }));
             for (const s of carried) refreshAt = Math.min(refreshAt, s.endAt);
-            if (shown(date)) return present(u, day, { date, slots: [...carried, ...day.slots] });
+            if (shown(date)) {
+                return present(u, day, { date, slots: [...carried, ...day.slots], nextSlots: firstShift(u, addDays(date, 1)) });
+            }
             // Put up yesterday only: it stays while a shift from then is still running.
             return carried.length ? present(u, prev, { date: prevDate, slots: carried }) : null;
         }).filter(Boolean);

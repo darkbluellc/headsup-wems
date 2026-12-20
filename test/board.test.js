@@ -203,6 +203,44 @@ test('one crew member on 12-hour shifts beside one on 8-hour shifts', async (t) 
         ['19:00-07:00:Rivera, Alex', '23:00-07:00:OPEN']);
 });
 
+test('a screen also gets the first shift of each unit\'s next day', async (t) => {
+    const { db, board, unitId, tpl } = await setup(t);
+    // Weekdays: two members start at 06:00 (one works a longer day), then two more shifts.
+    await tpl(unitId, WEEKDAYS, '06:00', '14:00', 2, [null, { start: '06:00', end: '18:00' }], 0);
+    await tpl(unitId, WEEKDAYS, '14:00', '22:00', 1, null, 1);
+    await tpl(unitId, WEEKDAYS, '22:00', '06:00', 1, null, 2);
+    await tpl(unitId, WEEKEND, '08:00', '20:00', 1, null, 3);
+    const next = async (...when) => (await board.getLiveBoard({ now: at(...when) })).units[0].nextSlots
+        .map((s) => `${s.start}-${s.end}:${s.person || 'OPEN'}`);
+
+    // Thursday noon: Friday's 06:00 starters, and only them.
+    assert.deepEqual(await next(2026, 12, 17, 12), ['06:00-14:00:OPEN', '06:00-18:00:OPEN']);
+    const friday = (await board.getBoard('2026-12-18')).units[0].slots;
+    await board.updateSlot('2026-12-18', unitId, friday[0].key, { person: 'Chen, Morgan' });
+    assert.deepEqual(await next(2026, 12, 17, 12), ['06:00-14:00:Chen, Morgan', '06:00-18:00:OPEN'], 'a name put in for tomorrow shows');
+
+    // Today's own shifts are unchanged, and the next one is marked and timed on its real day.
+    const u = (await board.getLiveBoard({ now: at(2026, 12, 18, 23) })).units[0];
+    assert.equal(u.slots.length, 4);
+    assert.deepEqual(u.nextSlots.map((s) => [s.start, s.next, s.startAt]), [['08:00', true, at(2026, 12, 19, 8)]]);
+    // Before 06:00 on Saturday the unit is still on Friday's board, so Saturday is still "next".
+    assert.deepEqual(await next(2026, 12, 19, 5, 30), ['08:00-20:00:OPEN']);
+    assert.deepEqual(await next(2026, 12, 19, 6, 30), ['08:00-20:00:OPEN'], 'then Sunday is');
+
+    // Nothing to show for a day the unit is down.
+    await board.updateUnitDay('2026-12-19', unitId, { status: 'down' });
+    assert.deepEqual(await next(2026, 12, 18, 23), []);
+
+    // A unit put up for single days has a next shift only if it is put up for that day too.
+    const spare = (await db.run('INSERT INTO units (name, kind, active) VALUES (?, ?, FALSE) RETURNING id', 'P9', 'als')).rows[0].id;
+    await db.run('INSERT INTO shift_templates (unit_id, days, start_time, end_time, seats) VALUES (?, 127, ?, ?, 1)', spare, '07:00', '19:00');
+    const spareNext = async () => (await board.getLiveBoard({ now: at(2026, 12, 14, 12) })).units.find((x) => x.id === spare).nextSlots.length;
+    await board.showUnit(MON, spare);
+    assert.equal(await spareNext(), 0);
+    await board.showUnit('2026-12-15', spare);
+    assert.equal(await spareNext(), 1);
+});
+
 test('a unit put up for one day shows that day, and stays while its overnight shift runs', async (t) => {
     const { db, board, unitId, tpl } = await setup(t);
     await tpl(unitId, 127, '06:00', '18:00', 1);

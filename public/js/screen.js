@@ -22,6 +22,29 @@ function el(tag, className, text) {
 }
 
 // ---------- rendering ----------
+// `day` is set for a shift on the unit's next day: it is drawn apart and named by that day.
+function renderShift(g, t, day = null) {
+    const shift = el('div', day ? 'shift next' : 'shift');
+    shift.dataset.from = g.startAt;
+    shift.dataset.to = g.endAt;
+    if (g.carry) shift.dataset.carry = '1';
+    if (t >= g.endAt) shift.classList.add('past');
+    else if (t >= g.startAt) shift.classList.add('now');
+    const filled = g.slots.filter((s) => s.person);
+    const open = g.slots.length - filled.length;
+    for (const s of filled) shift.append(el('h4', null, s.person));
+    // A fully open crew is one OPEN line; a partly open crew shows each missing seat.
+    if (open && !filled.length) shift.append(el('h4', 'open', open > 1 ? `OPEN ×${open}` : 'OPEN'));
+    else for (let i = 0; i < open; i++) shift.append(el('h4', 'open', 'OPEN'));
+    // The times stay on one line; a label that does not fit beside them goes above.
+    const time = el('p');
+    if (day) time.append(el('span', 'label', `${day} `));
+    else if (g.label) time.append(el('span', 'label', `${g.label} · `));
+    time.append(el('span', 'range', fmtRange(g.start, g.end)));
+    shift.append(time);
+    return shift;
+}
+
 function renderUnit(unit) {
     const cell = el('div', `supercell ${unit.kind}`);
     const h3 = el('h3', null, unit.name);
@@ -29,30 +52,19 @@ function renderUnit(unit) {
     cell.append(h3);
 
     const crew = el('div', 'crew');
+    const t = now();
     if (unit.status === 'down') {
         crew.append(el('h4', 'down', 'DOWN'));
     } else {
-        const t = now();
         for (const g of groupSlots(unit.slots)) {
             // A shift carried over from yesterday is dropped the moment it ends.
             if (g.carry && t >= g.endAt) continue;
-            const shift = el('div', 'shift');
-            shift.dataset.from = g.startAt;
-            shift.dataset.to = g.endAt;
-            if (g.carry) shift.dataset.carry = '1';
-            if (t >= g.endAt) shift.classList.add('past');
-            else if (t >= g.startAt) shift.classList.add('now');
-            const filled = g.slots.filter((s) => s.person);
-            const open = g.slots.length - filled.length;
-            for (const s of filled) shift.append(el('h4', null, s.person));
-            // A fully open crew is one OPEN line; a partly open crew shows each missing seat.
-            if (open && !filled.length) shift.append(el('h4', 'open', open > 1 ? `OPEN ×${open}` : 'OPEN'));
-            else for (let i = 0; i < open; i++) shift.append(el('h4', 'open', 'OPEN'));
-            const time = el('p', null, fmtRange(g.start, g.end));
-            if (g.label) time.prepend(el('span', 'label', `${g.label} · `));
-            shift.append(time);
-            crew.append(shift);
+            crew.append(renderShift(g, t));
         }
+    }
+    // The first shift of the unit's next day, named by its weekday so it is not read as today's.
+    for (const g of groupSlots(unit.nextSlots || [])) {
+        crew.append(renderShift(g, t, new Date(g.startAt).toLocaleDateString(undefined, { weekday: 'short' })));
     }
     cell.append(crew, el('div', 'notes', unit.note || ''));
     return cell;

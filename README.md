@@ -17,6 +17,10 @@ drive the TVs and report their health back.
   its own start (07:00 for units whose shifts are counted from 0700). Until a unit's day
   starts it still shows yesterday's crew, and a shift that runs past the start stays on
   the board until it ends.
+- **Next shift**: under a unit's shifts for the day, a screen also shows the first shift
+  of the unit's next day (everyone starting at its earliest time), named by its weekday,
+  so the crew coming on after the last shift is always in view. It is left out for a day
+  the unit is down or not on the board.
 - **Light and dark**: a screen follows the sun by default (dark from 15 minutes before
   sunset to 15 minutes after sunrise, worked out from the weather location) or is forced
   light or dark. TVs are expected to stay on; nothing blanks them.

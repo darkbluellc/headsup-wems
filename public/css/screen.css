@@ -88,12 +88,18 @@ body.holiday #time { color: var(--header-fg); }
 .supercell .shift { padding-left: 0.4rem; border-left: 0.18rem solid transparent; margin-bottom: 0.35rem; }
 .supercell .shift.now { border-left-color: var(--now); }
 .supercell .shift.past { opacity: 0.38; }
+/* The next day's first shift sits under today's, set off by a rule. */
+.supercell .shift.next { border-top: 1px dashed var(--rule); padding-top: 0.3rem; margin-bottom: 0; }
+.supercell .shift.next:first-child, .supercell .shift.next + .shift.next { border-top: 0; padding-top: 0; }
+.supercell .shift.next:not(:last-child) { margin-bottom: 0.35rem; }
 .supercell h4 { margin: 0; font-size: 1.02rem; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .supercell h4.open { color: var(--open); font-weight: 700; }
 .supercell h4.down { color: var(--down); font-weight: 700; }
 .supercell p { margin: 0; font-size: 0.82rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .supercell .shift.now p { color: var(--now); font-weight: 500; }
 .supercell p .label { font-weight: 500; }
+.supercell p .range { white-space: nowrap; }
+.supercell .shift.next p .label { font-weight: 700; }
 .supercell .notes { font-weight: 500; color: var(--note); font-size: 0.85rem; min-height: 0.2rem; overflow-wrap: anywhere; }
 .empty { margin: auto; color: var(--muted); font-size: 1.2rem; text-align: center; }
 
