@@ -647,3 +647,95 @@ test('a screen knows when its board was last changed, and what is the server\'s 
     assert.equal(gone.headers.get('x-headsup'), '1');
     assert.equal(screen.id > 0, true);
 });
+
+test('drivers: local and public addresses are kept, and a test pattern can be sent', async (t) => {
+    const app = await start();
+    t.after(app.stop);
+    const admin = await app.admin();
+    const { screenToken } = await app.seed(admin);
+    const id = '123e4567-e89b-42d3-a456-426614174111';
+    const beat = (telemetry, version = '1.4.0') => app.client().call('POST', '/api/driver/heartbeat',
+        { driverId: id, version, suggestedName: 'Bay TV', telemetry: { hostname: 'pi-bay', ...telemetry } },
+        { authorization: `Bearer ${screenToken}` });
+    const ips = (address) => [{ iface: 'lo', address: 'fe80::1', family: 'ipv6' }, { iface: 'wlan0', address, family: 'ipv4' }];
+    const one = async () => (await admin.get(`/api/admin/drivers/${id}`)).data;
+
+    await t.test('the address on its own network and the one the server sees', async () => {
+        assert.equal((await beat({ ips: ips('10.0.0.5') })).status, 200);
+        const d = (await one()).driver;
+        assert.deepEqual(d.localIps, [{ address: '10.0.0.5', iface: 'wlan0', family: 'ipv4' }, { address: 'fe80::1', iface: 'lo', family: 'ipv6' }]);
+        assert.equal(d.publicIp, '127.0.0.1', 'without the ::ffff: an IPv4 caller gets on an IPv6 socket');
+        assert.equal(d.publicIpIsPrivate, true);
+    });
+
+    await t.test('a change of address goes into the driver\'s history', async () => {
+        await beat({ ips: ips('10.0.0.5') });
+        assert.equal((await one()).events.some((e) => e.type === 'address_changed'), false, 'not when nothing changed');
+        await beat({ ips: ips('192.168.1.40') });
+        const change = (await one()).events.find((e) => e.type === 'address_changed');
+        assert.deepEqual(change.details, { local: { from: '10.0.0.5', to: '192.168.1.40' } });
+    });
+
+    await t.test('an offline driver still has its last addresses', async () => {
+        await app.ctx.db.run('UPDATE drivers SET last_seen_at = unixepoch() - 3600 WHERE id = ?', id);
+        await app.ctx.drivers.sweepOffline(95);
+        const d = (await one()).driver;
+        assert.equal(d.online, false);
+        assert.equal(d.localIps[0].address, '192.168.1.40');
+        assert.equal(d.publicIp, '127.0.0.1');
+    });
+
+    await t.test('a test pattern needs a driver that knows them, and goes out with the next check-in', async () => {
+        const send = (body) => admin.post(`/api/admin/drivers/${id}/commands`, { type: 'pattern', ...body });
+        await beat({ ips: ips('192.168.1.40') }, '1.3.0');
+        const old = await send({ pattern: 'bars' });
+        assert.equal(old.status, 409);
+        assert.match(old.data.error, /too old/);
+
+        await beat({ ips: ips('192.168.1.40'), capabilities: { pattern: true } });
+        assert.equal((await one()).driver.canPattern, true);
+        assert.equal((await send({ pattern: 'plasma' })).status, 400);
+        assert.equal((await send({ pattern: 'bars', seconds: 60 })).status, 200);
+        // A second request before the Pi checks in replaces the first; times are kept in bounds.
+        const second = (await send({ pattern: 'alignment', seconds: 999999 })).data.id;
+        const got = (await beat({ ips: ips('192.168.1.40'), capabilities: { pattern: true } })).data.commands;
+        assert.deepEqual(got, [{ id: second, type: 'pattern', pattern: 'alignment', seconds: 1800 }]);
+
+        // What the Pi says it is showing reaches the Drivers page, until its time is up.
+        const until = Math.round(Date.now() / 1000) + 600;
+        await beat({ capabilities: { pattern: true }, kiosk: { running: true, pattern: { id: String(second), pattern: 'alignment', until } } });
+        assert.deepEqual((await one()).driver.pattern, { pattern: 'alignment', until });
+        await beat({ capabilities: { pattern: true }, kiosk: { running: true, pattern: { pattern: 'alignment', until: 5 } } });
+        assert.equal((await one()).driver.pattern, null);
+
+        const off = (await send({ pattern: 'off' })).data.id;
+        assert.deepEqual((await beat({ capabilities: { pattern: true } })).data.commands, [{ id: off, type: 'pattern', pattern: 'off' }]);
+        assert.ok((await admin.get('/api/admin/audit')).data.some((a) => a.action === 'driver.command' && a.details && a.details.pattern === 'bars'));
+    });
+
+    await t.test('the pattern page is public and describes common displays correctly', async () => {
+        const page = await app.client().get('/test-pattern?p=bars');
+        assert.equal(page.status, 200);
+        assert.match(page.bytes.toString('utf8'), /test-pattern\.mjs/);
+        const { describe, bands, PATTERNS } = await import('../public/js/test-pattern.mjs');
+        assert.deepEqual(Object.keys(PATTERNS), app.ctx.drivers.PATTERNS);
+        const said = (w, h) => { const d = describe(w, h); return [d.name, d.shape, d.portrait]; };
+        assert.deepEqual(said(1920, 1080), ['Full HD 1080p', '16:9', false]);
+        assert.deepEqual(said(3840, 2160), ['4K UHD', '16:9', false]);
+        assert.deepEqual(said(1280, 720), ['HD 720p', '16:9', false]);
+        assert.deepEqual(said(1366, 768), ['HD-ready TV', '16:9', false]);
+        assert.deepEqual(said(1360, 768), ['HD-ready TV', 'about 16:9', false]);
+        assert.deepEqual(said(1024, 768), ['XGA', '4:3', false]);
+        assert.deepEqual(said(1280, 1024), ['SXGA', '5:4', false]);
+        assert.deepEqual(said(1920, 1200), ['WUXGA', '16:10', false]);
+        assert.deepEqual(said(3440, 1440), ['Ultrawide QHD', '21:9', false]);
+        assert.deepEqual(said(1080, 1920), [null, '9:16', true]);
+        // Bars always cover the whole width in whole pixels, with no gaps, at any size.
+        for (const [w, n] of [[1366, 7], [1920, 8], [3840, 11], [1024, 7], [1279, 11]]) {
+            const b = bands(w, n);
+            assert.equal(b[0][0], 0);
+            assert.equal(b.at(-1)[1], w);
+            b.forEach(([x0, x1], i) => { assert.ok(Number.isInteger(x0) && x1 > x0); if (i) assert.equal(x0, b[i - 1][1]); });
+        }
+    });
+});

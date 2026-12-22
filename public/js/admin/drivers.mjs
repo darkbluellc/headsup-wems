@@ -18,7 +18,21 @@ function warnings(d) {
     return w;
 }
 
-const ipList = (t) => ((t && t.ips) || []).filter((i) => i.family === 'ipv4').map((i) => `${i.address} (${i.iface})`).join(', ');
+// Where the Pi is on its own network (as it reports), and where it reaches this server
+// from (as the server sees). Both are from its last check-in, so for a Pi that is offline
+// they are its last known addresses.
+const localIp = (d) => (d.localIps || []).filter((i) => i.family === 'ipv4').map((i) => (i.iface ? `${i.address} (${i.iface})` : i.address)).join(', ');
+const publicIp = (d) => (d.publicIp ? `${d.publicIp}${d.publicIpIsPrivate ? ' (private)' : ''}` : '');
+
+// Test patterns a Pi can put on its TV (public/js/test-pattern.mjs draws them).
+const PATTERNS = [
+    ['alignment', 'Geometry and overscan', 'A line on the outermost pixel of every side, 2.5% and 5% margins, a grid and circles, and the resolution the TV is getting. Shows whether the TV cuts off or stretches the picture.'],
+    ['bars', 'Color bars and gray steps', 'Color bars, a smooth ramp and steps from black to white, with near-black and near-white boxes for setting brightness and contrast.'],
+    ['sharpness', 'Sharpness and scaling', 'Panels of one- and two-pixel lines and text in the board\'s sizes. Shows whether the picture reaches the TV pixel for pixel or is being resized.'],
+    ['colors', 'Solid colors', 'White, black, red, green, blue and gray over the whole display, five seconds each, for finding dead or stuck pixels and uneven backlight.'],
+];
+const patternName = (id) => (PATTERNS.find((p) => p[0] === id) || [id, id])[1];
+const clock = (sec) => fmtDateTime(sec, { seconds: true }).split(' ').pop();
 
 export function DriversPage({ meta, socket }) {
     const canManage = meta.me.permissions.includes('drivers.manage');
@@ -71,9 +85,10 @@ export function DriversPage({ meta, socket }) {
                             : up && up.ok === false && d.updateAvailable ? html`<div class="update-note bad">Last update failed: ${up.message || 'no reason given'}</div>`
                             : up && !up.finishedAt && d.updateAvailable ? html`<div class="update-note bad">The last update was never answered.</div>`
                             : null}
+                        ${d.online && d.pattern && html`<div><span class="pill warn">Showing a test pattern until ${clock(d.pattern.until)}</span></div>`}
                         <dl class="stats">
-                            <div><dt>IP address</dt><dd>${ipList(t) || d.remoteIp || '—'}</dd></div>
-                            <div><dt>Seen from</dt><dd>${d.remoteIp || '—'}</dd></div>
+                            <div><dt>${d.online ? 'Local IP' : 'Last local IP'}</dt><dd>${localIp(d) || '—'}</dd></div>
+                            <div><dt>${d.online ? 'Public IP' : 'Last public IP'}</dt><dd>${publicIp(d) || '—'}</dd></div>
                             <div><dt>Hostname</dt><dd>${d.hostname || '—'}</dd></div>
                             <div><dt>Network</dt><dd>${t.wifi ? `${t.wifi.ssid || 'Wi-Fi'} ${t.wifi.signalDbm != null ? `${t.wifi.signalDbm} dBm` : ''}` : (t.ips ? 'Wired' : '—')}</dd></div>
                             <div><dt>CPU temp</dt><dd>${t.cpu && t.cpu.tempC != null ? `${t.cpu.tempC}°C` : '—'}</dd></div>
@@ -93,6 +108,7 @@ export function DriversPage({ meta, socket }) {
                                 <button class="small" disabled=${Boolean(cannot) || updating} title=${cannot || ''} onClick=${() => update(d)}>Update driver</button>`}
                             ${canManage && html`
                                 <button class="small" onClick=${() => setModal({ type: 'edit', driver: d })}>Edit</button>
+                                <button class="small" onClick=${() => setModal({ type: 'pattern', driver: d })}>Test pattern</button>
                                 <button class="small" disabled=${!d.online} onClick=${() => send(d, 'reload')}>Restart browser</button>
                                 <button class="small" disabled=${!d.online} onClick=${() => send(d, 'reboot', `Reboot ${d.name}? Its display will be blank for about a minute.`)}>Reboot</button>
                                 <button class="small danger" onClick=${() => remove(d)}>Remove</button>`}
@@ -102,6 +118,7 @@ export function DriversPage({ meta, socket }) {
             })}</div>` : html`<div class="empty-state">No drivers have checked in yet.</div>`}
         ${modal && modal.type === 'edit' && html`<${DriverModal} driver=${modal.driver} cat=${cat} close=${() => setModal(null)} done=${() => { setModal(null); reload(); }} />`}
         ${modal && modal.type === 'details' && html`<${DetailsModal} id=${modal.driver.id} close=${() => setModal(null)} />`}
+        ${modal && modal.type === 'pattern' && html`<${PatternModal} id=${modal.driver.id} socket=${socket} close=${() => setModal(null)} />`}
         ${modal && modal.type === 'screenshot' && html`<${ScreenshotModal} id=${modal.driver.id} socket=${socket} close=${() => setModal(null)} />`}`;
 }
 
@@ -139,6 +156,61 @@ function ScreenshotModal({ id, socket, close }) {
                 <button disabled=${Boolean(why) || waiting} onClick=${take}>${d.screenshot ? 'Take a new one' : 'Take a screenshot'}</button>
                 <span class="grow"></span>
                 <button class="primary" onClick=${close}>Close</button>
+            </div>
+        <//>`;
+}
+
+// Puts a test pattern on the Pi's TV for a few minutes. The Pi goes back to the board by
+// itself when the time is up, or when asked to here.
+function PatternModal({ id, socket, close }) {
+    const [data, reload] = useLoad(() => api('GET', `/api/admin/drivers/${id}`), [id]);
+    const [pattern, setPattern] = useState('alignment');
+    const [minutes, setMinutes] = useState('5');
+    const [asked, setAsked] = useState(null);
+    useEffect(() => {
+        const onChange = (e) => (!e || !e.id || e.id === id) && reload();
+        socket.on('drivers:changed', onChange);
+        return () => socket.off('drivers:changed', onChange);
+    }, [id]);
+    if (!data) return null;
+    const d = data.driver;
+    const cmd = asked && data.commands.find((c) => c.id === asked);
+    const waiting = cmd && !cmd.completed_at;
+    const send = (body) => act(async () => setAsked((await api('POST', `/api/admin/drivers/${id}/commands`, { type: 'pattern', ...body })).id)).then(reload);
+    const why = !d.online ? 'This Pi is offline, so it cannot be asked to show a pattern right now.'
+        : !d.canPattern ? 'This Pi\'s driver is too old for test patterns, or its browser is not running. Update the driver first.'
+        : null;
+    const preview = `/test-pattern?p=${pattern}&name=${encodeURIComponent(d.name)}`;
+    return html`
+        <${Modal} title=${`${d.name}: test pattern`} close=${close} wide>
+            <p class="hint" style="margin-top:0">Shown on this Pi's TV in place of the board, which comes back by itself when the time is up.
+                The TV blinks for a few seconds each way while the browser restarts. Every pattern draws itself to fit the display, whatever its resolution.</p>
+            ${d.online && d.pattern && html`<p role="status"><span class="pill warn">On the TV now: ${patternName(d.pattern.pattern)}, until ${clock(d.pattern.until)}</span></p>`}
+            <fieldset class="choices" style="border:0;padding:0;margin:0">
+                <legend class="sr-only">Pattern</legend>
+                ${PATTERNS.map(([key, name, what]) => html`
+                    <label class="choice" key=${key}>
+                        <input type="radio" name="pattern" value=${key} checked=${pattern === key} onChange=${() => setPattern(key)} />
+                        <span><b>${name}</b><span class="hint" style="display:block;margin:0">${what}</span></span>
+                    </label>`)}
+            </fieldset>
+            <${Field} label="Show it for">
+                <select value=${minutes} onChange=${(e) => setMinutes(e.target.value)}>
+                    <option value="1">1 minute</option><option value="5">5 minutes</option>
+                    <option value="15">15 minutes</option><option value="30">30 minutes</option>
+                </select>
+            <//>
+            ${why && html`<p class="hint">${why}</p>`}
+            ${cmd && html`<p class=${cmd.completed_at && !cmd.ok ? 'error' : 'hint'} role="status">${cmd.completed_at
+                ? (cmd.ok ? `Done: ${cmd.message || 'ok'}.` : `The Pi could not do it: ${cmd.message || 'no reason given'}.`)
+                : cmd.delivered_at ? 'The Pi has the request and is restarting its browser…'
+                : 'Waiting for the Pi to check in (up to 30 seconds)…'}</p>`}
+            <div class="row end" style="margin-top:1rem">
+                <a class="btn" href=${preview} target="_blank" rel="noopener">Preview here</a>
+                <button disabled=${Boolean(why) || waiting || !(d.pattern || (cmd && cmd.ok))} onClick=${() => send({ pattern: 'off' })}>Back to the board now</button>
+                <span class="grow"></span>
+                <button onClick=${close}>Close</button>
+                <button class="primary" disabled=${Boolean(why) || waiting} onClick=${() => send({ pattern, seconds: Number(minutes) * 60 })}>Show on the TV</button>
             </div>
         <//>`;
 }
@@ -203,8 +275,10 @@ function DetailsModal({ id, close }) {
         ['OS', [t.os, t.kernel, t.arch].filter(Boolean).join(' · ') || '—'],
         ['Uptime', `${duration(t.uptimeSec)}${t.bootTime ? ` (booted ${fmtDateTime(t.bootTime)})` : ''}`],
         ['Driver running for', t.driver ? `${duration(t.driver.uptimeSec)}${t.driver.startedAt ? ` (started ${fmtDateTime(t.driver.startedAt)})` : ''}` : '—'],
-        ['Addresses', ((t.ips || []).map((i) => `${i.address} on ${i.iface}${i.mac ? ` [${i.mac}]` : ''}`).join('\n')) || '—'],
-        ['Seen from', d.remoteIp || '—'],
+        [d.online ? 'Local addresses' : 'Last local addresses', ((t.ips || []).map((i) => `${i.address} on ${i.iface}${i.mac ? ` [${i.mac}]` : ''}`).join('\n')) || '—'],
+        [d.online ? 'Public address' : 'Last public address', d.publicIp
+            ? `${d.publicIp}${d.publicIpIsPrivate ? ' (a private address: the Pi is on the same network as this server, or this server is behind a proxy it has not been told to trust)' : ''}${d.online ? '' : `\nas of its last check-in, ${when(d.lastSeenAt)}`}`
+            : '—'],
         ['Gateway', t.defaultGateway || '—'],
         ['Wi-Fi', t.wifi ? [t.wifi.ssid, t.wifi.signalDbm != null && `${t.wifi.signalDbm} dBm`, t.wifi.bitrateMbps && `${t.wifi.bitrateMbps} Mb/s`, t.wifi.frequencyMhz && `${t.wifi.frequencyMhz} MHz`].filter(Boolean).join(' · ') : 'Not in use'],
         ['Server latency', t.network && t.network.serverLatencyMs != null ? `${Math.round(t.network.serverLatencyMs)} ms` : '—'],

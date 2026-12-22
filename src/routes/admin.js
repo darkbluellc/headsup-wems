@@ -40,6 +40,7 @@ module.exports = function adminRoutes(ctx) {
             baseUrl: baseUrl(req),
             publicUrlSet: Boolean(config.publicUrl),
             driverCommands: drivers.COMMANDS,
+            testPatterns: drivers.PATTERNS,
             darkMode: config.darkMode,
             feedPollSeconds: config.feedPollSeconds,
             defaultDayStart: settings.get('board_rollover'),
@@ -484,9 +485,9 @@ module.exports = function adminRoutes(ctx) {
         const type = String(req.body.type || '');
         const needed = { screenshot: 'drivers.screenshot', update: 'drivers.update' }[type] || 'drivers.manage';
         if (!req.principal.permissions.has(needed)) throw bad('Not allowed', 403);
-        const id = await drivers.queueCommand(req.params.id, type, req.principal.name);
+        const id = await drivers.queueCommand(req.params.id, type, req.principal.name, req.body);
         if (!id) throw bad('Driver not found', 404);
-        await audit.log(req, 'driver.command', `driver:${req.params.id}`, { type });
+        await audit.log(req, 'driver.command', `driver:${req.params.id}`, { type, ...(type === 'pattern' ? { pattern: String(req.body.pattern) } : {}) });
         realtime.driversChanged(req.params.id);
         res.json({ id });
     });

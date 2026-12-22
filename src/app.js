@@ -196,6 +196,9 @@ async function createApp(config, { db: givenDb, startBackground = true, fetchImp
     });
 
     app.get('/login', page('login.html'));
+    // Test patterns for checking a TV (the Drivers page sends a Pi here for a few minutes).
+    // Nothing on it is secret, so it needs no sign-in.
+    app.get('/test-pattern', page('test-pattern.html'));
     app.get('/admin', (req, res) => {
         if (!req.principal || req.principal.kind !== 'user') return res.redirect('/login');
         page('admin.html')(req, res);

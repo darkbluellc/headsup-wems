@@ -287,3 +287,83 @@ test('the driver reads a display\'s make, model and size, and reports its own up
     assert.ok(got.driver.uptimeSec >= 90 && got.driver.uptimeSec < 100);
     assert.equal(got.driver.startedAt, '2026-12-21T12:00:00Z');
 });
+
+test('a Pi puts a test pattern on its display and goes back to the board', { skip }, async (t) => {
+    const app = await start();
+    t.after(app.stop);
+    const { screenToken } = await app.seed(await app.admin());
+    const screenUrl = `${app.base}/s/${screenToken}`;
+
+    // A pretend Pi whose "browser" writes down the address it was opened with and waits.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'headsup-kiosk-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const launches = path.join(root, 'launches');
+    const browser = path.join(root, 'browser');
+    fs.mkdirSync(path.join(root, 'run'));
+    fs.writeFileSync(browser, '#!/bin/sh\nfor last; do :; done\necho "$last" >> "$LAUNCHES"\nexec sleep 300\n', { mode: 0o755 });
+    const env = {
+        ...process.env, HOME: path.join(root, 'home'), XDG_RUNTIME_DIR: path.join(root, 'run'), DISPLAY: ':987', LAUNCHES: launches,
+        PYTHONDONTWRITEBYTECODE: '1', HEADSUP_CONFIG: path.join(root, 'no-such.conf'), HEADSUP_SCREEN_URL: screenUrl,
+        HEADSUP_BROWSER: browser, HEADSUP_DRIVER_NAME: 'Bay TV',
+    };
+    delete env.WAYLAND_DISPLAY;
+    delete env.XDG_SESSION_TYPE;
+    const kiosk = spawn('python3', [path.join(DRIVER_DIR, 'headsup_driver.py'), 'kiosk'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let log = '';
+    kiosk.stdout.on('data', (d) => { log += d; });
+    kiosk.stderr.on('data', (d) => { log += d; });
+    t.after(() => kiosk.kill('SIGTERM'));
+
+    const opened = () => (fs.existsSync(launches) ? fs.readFileSync(launches, 'utf8').trim().split('\n') : []);
+    const waitFor = async (n, ms = 20000) => {
+        const end = Date.now() + ms;
+        while (opened().length < n) {
+            if (Date.now() > end) throw new Error(`the browser was opened ${opened().length} times, expected ${n}:\n${log}`);
+            await new Promise((r) => setTimeout(r, 100));
+        }
+        return opened()[n - 1];
+    };
+    // Not spawnSync: the server in this process has to keep answering the kiosk meanwhile.
+    const py = (code) => new Promise((resolve, reject) => {
+        const child = spawn('python3', ['-c', ['import sys, json, time, os', `sys.path.insert(0, ${JSON.stringify(DRIVER_DIR)})`, 'import headsup_driver as d', code].join('\n')], { env });
+        let out = '';
+        let err = '';
+        child.stdout.on('data', (d) => { out += d; });
+        child.stderr.on('data', (d) => { err += d; });
+        child.on('exit', (status) => (status === 0 ? resolve(JSON.parse(out.trim().split('\n').pop())) : reject(new Error(err))));
+    });
+
+    assert.equal(await waitFor(1), screenUrl, 'it starts on the board');
+    assert.equal((await py('print(json.dumps(d.t_capabilities()))')).pattern, true);
+
+    // Asked for a pattern: the browser comes back on the server's pattern page.
+    assert.deepEqual(await py('print(json.dumps(d.set_kiosk_pattern("bars", 60, 41)))'), [true, 'showing the bars pattern for 1 min']);
+    const shown = new URL(await waitFor(2));
+    assert.equal(shown.origin + shown.pathname, `${app.base}/test-pattern`);
+    assert.equal(shown.searchParams.get('p'), 'bars');
+    assert.equal(shown.searchParams.get('name'), 'Bay TV');
+    const until = Number(shown.searchParams.get('until'));
+    assert.ok(until > Date.now() / 1000 + 50 && until < Date.now() / 1000 + 70);
+    assert.equal(shown.hash, `#back=${encodeURIComponent(screenUrl)}`, 'the way back is not sent to the server');
+    assert.equal((await fetch(shown)).status, 200);
+    const told = await py('print(json.dumps(d.t_kiosk()))');
+    assert.deepEqual(told.pattern, { id: '41', pattern: 'bars', until });
+    assert.equal(told.running, true);
+
+    // Asked to stop: back to the board. Asking again changes nothing.
+    assert.deepEqual(await py('print(json.dumps(d.set_kiosk_pattern("off", None, 42)))'), [true, 'back to the board']);
+    assert.equal(await waitFor(3), screenUrl);
+    assert.equal((await py('print(json.dumps(d.t_kiosk()))')).pattern, null);
+    assert.deepEqual(await py('print(json.dumps(d.set_kiosk_pattern("off", None, 43)))'), [true, 'no test pattern was showing']);
+    assert.deepEqual(await py('print(json.dumps(d.set_kiosk_pattern("plasma", 60, 44)))'), [false, 'unknown test pattern: plasma (update the driver)']);
+
+    // Left alone, a pattern ends by itself when its time is up.
+    await py([
+        'st, path = d.find_kiosk_state()',
+        'd.atomic_write_json(os.path.join(os.path.dirname(path), d.KIOSK_PATTERN_NAME), {"id": "45", "pattern": "colors", "until": time.time() + 3})',
+        'print(json.dumps(d.request_kiosk_reload("test")))',
+    ].join('\n'));
+    assert.match(await waitFor(4), /\/test-pattern\?p=colors&/);
+    assert.equal(await waitFor(5), screenUrl, 'back on the board by itself');
+    assert.equal(opened().length, 5);
+});

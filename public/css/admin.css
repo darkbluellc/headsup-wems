@@ -84,3 +84,9 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
   table.list.stack td.main { flex-basis: 100%; font-size: 1.02rem; overflow-wrap: anywhere; }
   table.list.stack td.actions { margin-left: auto; }
 }
+
+/* A list of options, each with a line saying what it is (test patterns). */
+.choice { display: flex; gap: 0.6rem; align-items: flex-start; padding: 0.55rem 0.7rem; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 0.45rem; cursor: pointer; }
+.choice:has(input:checked) { border-color: var(--accent); background: #f3f7fd; }
+.choice input { margin-top: 0.25rem; flex: none; width: auto; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

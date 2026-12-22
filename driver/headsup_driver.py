@@ -47,13 +47,17 @@ try:
 except ImportError:  # pragma: no cover
     fcntl = None
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 
 DEFAULT_CONFIG_PATH = "/etc/headsup-driver.conf"
 SYSTEM_STATE_DIR = "/var/lib/headsup-driver"
 KIOSK_STATE_NAME = "headsup-kiosk.json"
 KIOSK_RELOAD_NAME = "headsup-kiosk.reload"
 KIOSK_LOCK_NAME = "headsup-kiosk.lock"
+KIOSK_PATTERN_NAME = "headsup-kiosk.pattern"
+# Test patterns the server's /test-pattern page draws, and how long one may stay up.
+TEST_PATTERNS = ("alignment", "bars", "sharpness", "colors")
+PATTERN_MAX_SECONDS = 1800
 SHOT_REQUEST_NAME = "headsup-kiosk.screenshot-request"
 SHOT_RESULT_NAME = "headsup-kiosk.screenshot-result"
 SHOT_FILE_PREFIX = "headsup-screenshot-"
@@ -874,9 +878,14 @@ def t_kiosk():
     pid = st.get("pid")
     supervisor_alive = pid_alive(st.get("supervisorPid"))
     running = bool(supervisor_alive and pid_alive(pid))
+    pattern = st.get("pattern") if running else None
+    if not (isinstance(pattern, dict) and pattern.get("until", 0) > time.time()):
+        pattern = None
     return {"running": running, "pid": pid if running else None, "browser": st.get("browser"),
             "sessionType": st.get("sessionType"), "startedAt": st.get("startedAt"),
-            "restarts": st.get("restarts"), "version": st.get("version")}
+            "restarts": st.get("restarts"), "version": st.get("version"),
+            # The test pattern on the display instead of the board, if any.
+            "pattern": pattern}
 
 
 def t_time():
@@ -908,7 +917,10 @@ def t_time():
 def t_capabilities():
     st, _ = find_kiosk_state()
     session = st.get("sessionType") if isinstance(st, dict) else None
-    return {"screenshot": find_screenshot_tool(session) is not None}
+    return {"screenshot": find_screenshot_tool(session) is not None,
+            # Test patterns need the on-screen half to be a version that knows them.
+            "pattern": bool(isinstance(st, dict) and st.get("patterns")
+                            and pid_alive(st.get("supervisorPid")))}
 
 
 # --------------------------------------------------------------------------
@@ -1015,7 +1027,7 @@ def capture_screenshot(session, directory, max_bytes=SCREENSHOT_MAX_BYTES):
 def _unlink(path):
     try:
         os.unlink(path)
-    except OSError:
+    except (OSError, TypeError):
         pass
 
 
@@ -1369,6 +1381,59 @@ def request_kiosk_reload(reason, timeout=45.0, restart_supervisor=False):
     return False, "kiosk did not acknowledge the reload within %ds" % int(timeout)
 
 
+def read_pattern(path):
+    """The test pattern asked for in `path`, or None if there is none or its time is up."""
+    p = read_json(path) if path else None
+    if not isinstance(p, dict) or p.get("pattern") not in TEST_PATTERNS:
+        return None
+    try:
+        until = float(p.get("until"))
+    except (TypeError, ValueError):
+        return None
+    # Never trust a time further ahead than a pattern may last (a clock that jumped).
+    if not (time.time() < until <= time.time() + PATTERN_MAX_SECONDS + 60):
+        return None
+    return {"id": str(p.get("id") or ""), "pattern": p["pattern"], "until": int(until)}
+
+
+def set_kiosk_pattern(pattern, seconds, request_id):
+    """Put a test pattern on the display for a while, or ("off") go back to the board.
+    Returns (ok, message)."""
+    st, path = find_kiosk_state()
+    if not st or not pid_alive(st.get("supervisorPid")):
+        return False, "kiosk is not running (no live kiosk supervisor found)"
+    if not st.get("patterns"):
+        return False, "the on-screen part of the driver is too old for test patterns; restart the browser"
+    pattern_path = os.path.join(os.path.dirname(path), KIOSK_PATTERN_NAME)
+    if pattern == "off":
+        showing = read_pattern(pattern_path) or st.get("pattern")
+        _unlink(pattern_path)
+        if not showing:
+            return True, "no test pattern was showing"
+        ok, msg = request_kiosk_reload("test pattern off (%s)" % request_id)
+        return ok, "back to the board" if ok else msg
+    if pattern not in TEST_PATTERNS:
+        return False, "unknown test pattern: %s (update the driver)" % pattern
+    try:
+        seconds = max(30, min(PATTERN_MAX_SECONDS, int(seconds or 300)))
+    except (TypeError, ValueError):
+        seconds = 300
+    try:
+        atomic_write_json(pattern_path, {"id": str(request_id), "pattern": pattern,
+                                         "until": int(time.time()) + seconds, "setAt": iso()}, 0o600)
+    except OSError as e:
+        return False, "could not write the test pattern request: %s" % e
+    ok, msg = request_kiosk_reload("test pattern %s (%s)" % (pattern, request_id))
+    if not ok:
+        _unlink(pattern_path)
+        return False, msg
+    cur = read_json(path) or {}
+    if not (isinstance(cur.get("pattern"), dict) and cur["pattern"].get("id") == str(request_id)):
+        return False, "the server could not be reached from the browser, so the board was left up"
+    minutes = seconds / 60.0
+    return True, "showing the %s pattern for %s" % (pattern, ("%d min" % minutes) if seconds >= 60 else ("%d s" % seconds))
+
+
 # --------------------------------------------------------------------------
 # Agent
 # --------------------------------------------------------------------------
@@ -1693,6 +1758,9 @@ class Agent(object):
                     else:
                         ok, msg = take_and_upload_screenshot(cfg, get_driver_id(), cid)
                         self._add_result(cid, ok, msg)
+                elif ctype == "pattern":
+                    ok, msg = set_kiosk_pattern(cmd.get("pattern"), cmd.get("seconds"), cid)
+                    self._add_result(cid, ok, msg)
                 elif ctype == "restart_agent":
                     restart_cmd = cid
                 elif ctype == "update":
@@ -1867,6 +1935,8 @@ class Kiosk(object):
         self.launched_offline = False
         self.last_reload_id = None
         self.last_reload_at = None
+        self.pattern_path = None
+        self.showing = None  # the test pattern the browser was launched with, if any
         # Set when this supervisor replaced an older one after an update (see reexec()).
         self.pending_reload_id = os.environ.pop("HEADSUP_KIOSK_RELOAD_ID", None) or None
         self.restart_self = False
@@ -1895,8 +1965,17 @@ class Kiosk(object):
         if self.session == "wayland":
             args.append("--ozone-platform-hint=auto")
         args.extend(cfg.browser_flags)
-        args.append(cfg.screen_url)
+        args.append(self.pattern_url(cfg, self.showing) or cfg.screen_url)
         return args
+
+    def pattern_url(self, cfg, pattern):
+        """The address of the server's test pattern page for `pattern`, or None."""
+        if not pattern or not cfg.base:
+            return None
+        query = urllib.parse.urlencode({"p": pattern["pattern"], "until": pattern["until"],
+                                        "name": cfg.name or socket.gethostname()})
+        # The way back goes after the '#', which browsers do not send to the server.
+        return "%s/test-pattern?%s#back=%s" % (cfg.base, query, urllib.parse.quote(cfg.screen_url, safe=""))
 
     def write_state(self):
         st = {
@@ -1909,6 +1988,8 @@ class Kiosk(object):
             "startedAt": self.started_at,
             "restarts": self.restarts,
             "launchedWhileOffline": self.launched_offline,
+            "patterns": True,  # this supervisor can show test patterns
+            "pattern": self.showing,
             "lastReloadId": self.last_reload_id,
             "lastReloadAt": self.last_reload_at,
             "screenshotTool": find_screenshot_tool(self.session),
@@ -2044,6 +2125,14 @@ class Kiosk(object):
             return False
         # A reload requested while we were waiting is satisfied by this launch.
         self.take_reload_request()
+        # A test pattern comes from the server, so it is only shown when the server is
+        # there; otherwise the board (which the browser keeps a copy of) stays up.
+        self.showing = read_pattern(self.pattern_path)
+        if self.showing and self.launched_offline:
+            log.warning("Server unreachable; not showing the %s test pattern", self.showing["pattern"])
+            self.showing = None
+        if not self.showing:
+            _unlink(self.pattern_path)
         clear_chromium_crash_flags(self.profile_dir)
         cmd = self.browser_command(cfg, browser)
         log.info("Launching %s", " ".join(shlex.quote(c) for c in cmd))
@@ -2109,6 +2198,10 @@ class Kiosk(object):
                 return "exited"
             if self.take_reload_request() or self.restart_self:
                 return "reload"
+            if self.showing and time.time() >= self.showing["until"]:
+                log.info("Test pattern time is up; back to the board")
+                _unlink(self.pattern_path)
+                return "reload"
             now = time.monotonic()
             if now - last_cfg_check >= 5:
                 last_cfg_check = now
@@ -2140,6 +2233,7 @@ class Kiosk(object):
         self.state_dir = kiosk_state_dir()
         self.state_path = os.path.join(self.state_dir, KIOSK_STATE_NAME)
         self.reload_path = os.path.join(self.state_dir, KIOSK_RELOAD_NAME)
+        self.pattern_path = os.path.join(self.state_dir, KIOSK_PATTERN_NAME)
         lock_path = os.path.join(self.state_dir, KIOSK_LOCK_NAME)
         if fcntl is not None:
             try:
@@ -2163,7 +2257,8 @@ class Kiosk(object):
             os.unlink(self.reload_path)
         except OSError:
             pass
-        for stale in (SHOT_REQUEST_NAME, SHOT_RESULT_NAME):
+        # A kiosk that is starting always starts on the board, never on a test pattern.
+        for stale in (SHOT_REQUEST_NAME, SHOT_RESULT_NAME, KIOSK_PATTERN_NAME):
             _unlink(os.path.join(self.state_dir, stale))
         self.sweep_screenshots()
         self.keep_awake(initial=True)

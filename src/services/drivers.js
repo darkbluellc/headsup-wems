@@ -4,7 +4,11 @@ const crypto = require('crypto');
 const fs = require('fs');
 
 const ID_RE = /^[A-Za-z0-9-]{8,64}$/;
-const COMMANDS = ['reload', 'reboot', 'restart_agent', 'screenshot', 'update'];
+const COMMANDS = ['reload', 'reboot', 'restart_agent', 'screenshot', 'update', 'pattern'];
+// Test patterns a driver can put on its display (public/js/test-pattern.mjs draws them).
+// 'off' goes back to the board.
+const PATTERNS = ['alignment', 'bars', 'sharpness', 'colors'];
+const PATTERN_SECONDS = { min: 30, max: 1800, default: 300 };
 const MAX_TELEMETRY = 64 * 1024;
 const MAX_SCREENSHOT = 5 * 1024 * 1024;
 const IMAGE = {
@@ -12,6 +16,31 @@ const IMAGE = {
     'image/png': (b) => b.length > 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
 };
 const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
+
+// "::ffff:203.0.113.7" is how an IPv4 caller looks on an IPv6 socket.
+const plainIp = (ip) => (typeof ip === 'string' && ip ? ip.replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, '').slice(0, 64) : null);
+// An address that only means something inside a network (so not the Pi's public address).
+function isPrivateIp(ip) {
+    if (!ip) return false;
+    const v4 = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(ip);
+    if (v4) {
+        const [a, b] = [Number(v4[1]), Number(v4[2])];
+        return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
+            || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127);
+    }
+    return ip === '::1' || /^f[cd]/i.test(ip) || /^fe[89ab]/i.test(ip);
+}
+// The addresses the Pi has on its own network, as it reported them: IPv4 first.
+function localIps(telemetry) {
+    const ips = telemetry && Array.isArray(telemetry.ips) ? telemetry.ips : [];
+    return ips.filter((i) => i && typeof i.address === 'string')
+        .map((i) => ({ address: i.address.slice(0, 64), iface: typeof i.iface === 'string' ? i.iface.slice(0, 32) : null, family: i.family === 'ipv6' ? 'ipv6' : 'ipv4' }))
+        .sort((a, b) => (a.family === b.family ? 0 : a.family === 'ipv4' ? -1 : 1));
+}
+const firstLocal = (telemetry) => {
+    const v4 = localIps(telemetry).find((i) => i.family === 'ipv4');
+    return v4 ? v4.address : null;
+};
 
 module.exports = function driverService(db, { driverFile } = {}) {
     // The driver program this server hands out (driver/headsup_driver.py): its version and
@@ -66,12 +95,20 @@ module.exports = function driverService(db, { driverFile } = {}) {
             notes: d.notes,
             hostname: d.hostname,
             version: d.version,
+            // Where it is on its own network, and where it reaches this server from. Both
+            // are from the last check-in, so for an offline driver they are the last known.
+            localIps: localIps(telemetry),
+            publicIp: d.remote_ip,
+            publicIpIsPrivate: isPrivateIp(d.remote_ip),
             remoteIp: d.remote_ip,
             online: Boolean(d.online),
             firstSeenAt: d.first_seen_at,
             lastSeenAt: d.last_seen_at,
             telemetry,
             canScreenshot: Boolean(caps.screenshot),
+            canPattern: Boolean(caps.pattern),
+            // The test pattern on its display right now, if any: { pattern, until }.
+            pattern: activePattern(telemetry),
             // Whether this Pi can replace its own driver, why not if it says so, and whether
             // it is running something other than what this server has.
             canUpdate: Boolean(caps.update),
@@ -88,9 +125,16 @@ module.exports = function driverService(db, { driverFile } = {}) {
         };
     }
 
+    function activePattern(telemetry) {
+        const p = telemetry && telemetry.kiosk && telemetry.kiosk.pattern;
+        if (!p || !PATTERNS.includes(p.pattern) || !(Number(p.until) > Date.now() / 1000)) return null;
+        return { pattern: p.pattern, until: Math.round(Number(p.until)) };
+    }
+
     const getOne = async (id) => present(await db.get(`${ONE} WHERE d.id = ?`, id));
 
-    const heartbeat = (screen, body, remoteIp) => db.tx(async () => {
+    const heartbeat = (screen, body, seenFrom) => db.tx(async () => {
+        const remoteIp = plainIp(seenFrom);
         const id = String(body.driverId || '');
         if (!ID_RE.test(id)) throw bad('Invalid driverId');
         let telemetry = body.telemetry && typeof body.telemetry === 'object' ? JSON.stringify(body.telemetry) : null;
@@ -114,6 +158,16 @@ module.exports = function driverService(db, { driverFile } = {}) {
             events.push('online');
         }
         if (existing.screen_id !== screen.id) await event(id, 'screen_changed', { from: existing.screen_id, to: screen.id });
+        // A move to another network or a new address from the router is worth a line in
+        // the driver's history: it is often the first clue when a Pi goes quiet.
+        const was = { local: firstLocal(existing.telemetry), public: existing.remote_ip };
+        const now = { local: firstLocal(body.telemetry), public: remoteIp };
+        if (existing.last_seen_at && ((was.local && now.local && was.local !== now.local) || (was.public && now.public && was.public !== now.public))) {
+            await event(id, 'address_changed', {
+                ...(was.local !== now.local ? { local: { from: was.local, to: now.local } } : {}),
+                ...(was.public !== now.public ? { public: { from: was.public, to: now.public } } : {}),
+            });
+        }
         await db.run(`UPDATE drivers SET hostname = ?, version = ?, remote_ip = ?, telemetry = ?, online = TRUE,
                       last_seen_at = unixepoch(), screen_id = ? WHERE id = ?`, hostname, version, remoteIp || null, telemetry, screen.id, id);
 
@@ -125,8 +179,9 @@ module.exports = function driverService(db, { driverFile } = {}) {
             }
         }
         const commands = (await db.run(`UPDATE driver_commands SET delivered_at = unixepoch()
-                                        WHERE driver_id = ? AND delivered_at IS NULL RETURNING id, type`, id)).rows
-            .sort((a, b) => a.id - b.id);
+                                        WHERE driver_id = ? AND delivered_at IS NULL RETURNING id, type, params`, id)).rows
+            .sort((a, b) => a.id - b.id)
+            .map(({ params, ...c }) => ({ ...c, ...(params && typeof params === 'object' ? params : {}) }));
         // An update says which file to expect, so the Pi can refuse anything else.
         const current = release();
         for (const c of commands) {
@@ -154,17 +209,32 @@ module.exports = function driverService(db, { driverFile } = {}) {
         return getOne(id);
     }
 
-    async function queueCommand(id, type, by) {
+    async function queueCommand(id, type, by, input = {}) {
         if (!COMMANDS.includes(type)) throw bad('Unknown command');
-        if (!await db.get('SELECT 1 FROM drivers WHERE id = ?', id)) return null;
+        const d = await db.get('SELECT telemetry FROM drivers WHERE id = ?', id);
+        if (!d) return null;
+        let params = null;
+        if (type === 'pattern') {
+            const pattern = String(input.pattern || '');
+            if (pattern !== 'off' && !PATTERNS.includes(pattern)) throw bad('Unknown test pattern');
+            const caps = (d.telemetry && d.telemetry.capabilities) || {};
+            if (!caps.pattern) throw bad('This driver is too old to show test patterns. Update it first.', 409);
+            const asked = Number(input.seconds) || PATTERN_SECONDS.default;
+            params = pattern === 'off' ? { pattern }
+                : { pattern, seconds: Math.min(PATTERN_SECONDS.max, Math.max(PATTERN_SECONDS.min, Math.round(asked))) };
+            // A newer request replaces one the Pi has not picked up yet.
+            await db.run(`UPDATE driver_commands SET delivered_at = unixepoch(), completed_at = unixepoch(), ok = TRUE, message = 'replaced by a newer request'
+                          WHERE driver_id = ? AND type = 'pattern' AND delivered_at IS NULL`, id);
+        }
         if (type === 'update') {
             if (!release()) throw bad('This server has no driver program to hand out', 409);
             const waiting = await db.get(`SELECT 1 FROM driver_commands WHERE driver_id = ? AND type = 'update'
                                           AND completed_at IS NULL AND created_at > unixepoch() - 900`, id);
             if (waiting) throw bad('An update is already under way on this driver', 409);
         }
-        const r = await db.run('INSERT INTO driver_commands (driver_id, type, created_by) VALUES (?, ?, ?) RETURNING id', id, type, by);
-        await event(id, 'command', { type, by });
+        const r = await db.run('INSERT INTO driver_commands (driver_id, type, created_by, params) VALUES (?, ?, ?, ?) RETURNING id',
+            id, type, by, params ? JSON.stringify(params) : null);
+        await event(id, 'command', { type, by, ...(params || {}) });
         return r.rows[0].id;
     }
 
@@ -200,6 +270,8 @@ module.exports = function driverService(db, { driverFile } = {}) {
         commands: (id, limit = 20) => db.all('SELECT * FROM driver_commands WHERE driver_id = ? ORDER BY id DESC LIMIT ?', id, limit),
         release,
         COMMANDS,
+        PATTERNS,
+        PATTERN_SECONDS,
         MAX_SCREENSHOT,
     };
 };

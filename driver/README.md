@@ -142,6 +142,17 @@ Limits and safeguards:
 `sudo /opt/headsup-driver/headsup-update status` shows whether an update is waiting to be
 confirmed; `journalctl -t headsup-update` shows what the helper did.
 
+## Test patterns
+
+*Test pattern* on the Drivers page puts one of four patterns on this Pi's TV for 1 to 30
+minutes: geometry and overscan, color bars and gray steps, sharpness and scaling, or solid
+colors. The agent gets the request at its next check-in and the kiosk restarts the browser
+on the server's `/test-pattern` page; when the time is up, or on *Back to the board now*,
+it restarts the browser on the board again. The patterns are drawn pixel for pixel at
+whatever size the display is, and say what resolution the TV is getting. If the server
+cannot be reached the board is left up, and a kiosk that starts (a reboot, a crash) always
+starts on the board. Open `/test-pattern` on the server in any browser to look at them.
+
 ## Telemetry sent
 
 Each heartbeat (`POST {server}/api/driver/heartbeat`, `Authorization: Bearer <token>`)
@@ -149,7 +160,8 @@ contains the driver ID, version, suggested name/location, results of previous co
 
 - **System** – hostname, Pi model and serial, OS, kernel, architecture, uptime, boot time,
   and how long the driver program itself has been running
-- **Network** – IP addresses with interface and MAC, default gateway, Wi-Fi SSID, signal
+- **Network** – IP addresses with interface and MAC (the public address is not sent: the
+  server notes the address each check-in arrives from), default gateway, Wi-Fi SSID, signal
   (dBm), quality (%), bitrate and frequency, round-trip latency of the previous heartbeat
 - **Health** – CPU temperature, load averages, core count, memory, root disk space,
   under-voltage/throttling flags (`vcgencmd get_throttled`)
@@ -158,7 +170,7 @@ contains the driver ID, version, suggested name/location, results of previous co
   native resolution and year. Some TVs report a nominal size or none, and a TV behind
   an HDMI switch or extender may report the switch instead
 - **Kiosk** – whether the browser is running, its pid, browser, X11/Wayland, start time and
-  restart count
+  restart count, and the test pattern on the display, if one is
 - **Time** – NTP sync status, time zone, local time
 - **Capabilities** – whether a screenshot tool is installed, and whether the driver can
   update itself (and why not)

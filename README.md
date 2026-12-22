@@ -93,8 +93,13 @@ drive the TVs and report their health back.
   and screen blanking, restarts the browser if it dies, and reports IP addresses, Wi-Fi
   signal, temperature, power problems, the TV's make, model and size, how long the Pi
   and the driver have been running, and browser state to the Drivers page.
+  The page shows each Pi's address on its own network and the public address it reaches
+  the server from; for a Pi that is offline these are its last known ones, and a change
+  of either is noted in its history.
   Admins can restart the browser or reboot a Pi from there, take a screenshot to see what
-  a TV is really showing, and update a Pi's driver to the version on the server (the Pi
+  a TV is really showing, put a test pattern on the TV for a few minutes (geometry and
+  overscan, color bars, sharpness, solid colors; each draws itself pixel for pixel at
+  whatever resolution the TV has, and the board comes back by itself), and update a Pi's driver to the version on the server (the Pi
   checks the download and goes back to the old version by itself if the new one fails).
 
 ## Run it

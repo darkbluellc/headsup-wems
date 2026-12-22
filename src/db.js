@@ -313,6 +313,10 @@ const MIGRATIONS = [
         SELECT 'qr_editing', '1' WHERE EXISTS (SELECT 1 FROM settings WHERE key = 'org_name')
         ON CONFLICT (key) DO NOTHING;
     `,
+    `
+    -- What a command carries with it (which test pattern, for how long).
+    ALTER TABLE driver_commands ADD COLUMN params JSONB;
+    `,
 ];
 
 const DEFAULT_SETTINGS = {
