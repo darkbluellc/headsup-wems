@@ -48,18 +48,32 @@ const config = {
     // How often units fed from an external schedule (e.g. Medical Director) are refreshed.
     feedPollSeconds: Math.max(30, int(env.FEED_POLL_SECONDS, 300)),
 
-    // Keycloak / OIDC. Not implemented yet; see src/auth/oidc.js.
+    // Sign-in with Keycloak (or any OpenID Connect provider). See src/auth/oidc.js.
     oidc: {
         enabled: bool(env.OIDC_ENABLED, false),
         providerName: env.OIDC_PROVIDER_NAME || 'keycloak',
         displayName: env.OIDC_DISPLAY_NAME || 'Keycloak',
-        issuer: env.OIDC_ISSUER || '',
+        // The realm's address, e.g. https://sso.example.org/realms/ems
+        issuer: (env.OIDC_ISSUER || '').replace(/\/+$/, ''),
         clientId: env.OIDC_CLIENT_ID || '',
         clientSecret: env.OIDC_CLIENT_SECRET || '',
-        // Claim holding the groups/roles that are mapped to local roles on the Roles page.
-        // For Keycloak realm roles this is usually "realm_access.roles"; for groups, "groups".
+        scopes: env.OIDC_SCOPES || 'openid profile email',
+        // Claim holding the person's Keycloak roles (or groups). Realm roles are
+        // "realm_access.roles"; roles of this client are "resource_access.<client id>.roles".
         roleClaim: env.OIDC_ROLE_CLAIM || 'realm_access.roles',
+        // The Keycloak role a person must have to sign in at all. Empty lets in anyone the
+        // realm lets in.
+        requiredRole: env.OIDC_REQUIRED_ROLE === undefined ? 'headsup' : env.OIDC_REQUIRED_ROLE.trim(),
+        // The role here (Access page) that everyone who signs in gets.
+        defaultRole: env.OIDC_DEFAULT_ROLE === undefined ? 'Editor' : env.OIDC_DEFAULT_ROLE.trim(),
+        // Optional: a Keycloak role whose holders are Administrators here.
+        adminRole: (env.OIDC_ADMIN_ROLE || '').trim(),
     },
+
+    // When a screen cannot reach this server it asks this address (nothing is sent but the
+    // request itself) to tell "the server is down" from "the internet is down". It must
+    // answer over the same scheme screens use. Empty turns the check off.
+    internetCheckUrl: env.INTERNET_CHECK_URL === undefined ? 'https://www.gstatic.com/generate_204' : env.INTERNET_CHECK_URL.trim(),
 
     weatherUserAgent: env.WEATHER_USER_AGENT || 'headsup-wems crew board',
 };

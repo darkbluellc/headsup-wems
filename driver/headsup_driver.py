@@ -47,7 +47,7 @@ try:
 except ImportError:  # pragma: no cover
     fcntl = None
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 DEFAULT_CONFIG_PATH = "/etc/headsup-driver.conf"
 SYSTEM_STATE_DIR = "/var/lib/headsup-driver"
@@ -752,6 +752,78 @@ def t_throttled():
     }
 
 
+# The makers of TVs and monitors likely to hang on a station wall, by the three-letter
+# code a display reports about itself. One not listed here is reported by its code.
+DISPLAY_MAKERS = {
+    "ACI": "ASUS", "ACR": "Acer", "AOC": "AOC", "APP": "Apple", "AUS": "ASUS", "BNQ": "BenQ",
+    "DEL": "Dell", "ENC": "Eizo", "GBT": "Gigabyte", "GSM": "LG", "HEC": "Hisense",
+    "HPN": "HP", "HWP": "HP", "IVM": "Iiyama", "LEN": "Lenovo", "MEI": "Panasonic",
+    "MSI": "MSI", "NEC": "NEC", "PHL": "Philips", "PIO": "Pioneer", "SAM": "Samsung",
+    "SHP": "Sharp", "SNY": "Sony", "SPT": "Sceptre", "TCL": "TCL", "TSB": "Toshiba",
+    "VIZ": "Vizio", "VSC": "ViewSonic", "XMI": "Xiaomi",
+}
+EDID_HEADER = b"\x00\xff\xff\xff\xff\xff\xff\x00"
+
+
+def parse_edid(data):
+    """What a display says about itself (EDID): maker, model, size. None if unreadable.
+
+    Sizes are as the display reports them; some TVs report a nominal size, or none."""
+    if not data or len(data) < 128 or data[:8] != EDID_HEADER:
+        return None
+    word = (data[8] << 8) | data[9]
+    code = "".join(chr(64 + ((word >> shift) & 0x1F)) for shift in (10, 5, 0))
+    if not re.match(r"^[A-Z]{3}$", code):
+        code = None
+    info = {
+        "makerId": code,
+        "maker": DISPLAY_MAKERS.get(code) if code else None,
+        "model": None,
+        "productCode": "%04X" % (data[10] | (data[11] << 8)),
+        "serial": None,
+        "year": (1990 + data[17]) if 0 < data[17] < 255 else None,
+        "widthCm": None, "heightCm": None, "diagonalIn": None,
+        "native": None,
+    }
+    width_mm, height_mm = data[21] * 10, data[22] * 10
+    for off in (54, 72, 90, 108):
+        d = data[off:off + 18]
+        if d[0] or d[1]:
+            # A detailed timing: the first is the display's own resolution, and it
+            # carries the picture size in millimetres.
+            if info["native"] is None:
+                h_active = d[2] | ((d[4] & 0xF0) << 4)
+                v_active = d[5] | ((d[7] & 0xF0) << 4)
+                if h_active and v_active:
+                    info["native"] = "%dx%d" % (h_active, v_active)
+                if not (width_mm and height_mm):
+                    w = d[12] | ((d[14] & 0xF0) << 4)
+                    h = d[13] | ((d[14] & 0x0F) << 8)
+                    if w and h:
+                        width_mm, height_mm = w, h
+            continue
+        if d[3] in (0xFC, 0xFF):
+            text = d[5:18].split(b"\n")[0].decode("ascii", "replace").strip()
+            text = "".join(ch for ch in text if 32 <= ord(ch) < 127).strip() or None
+            if d[3] == 0xFC:
+                info["model"] = text
+            else:
+                info["serial"] = text
+    if width_mm and height_mm:
+        info["widthCm"] = round(width_mm / 10.0, 1)
+        info["heightCm"] = round(height_mm / 10.0, 1)
+        info["diagonalIn"] = int(round(((width_mm ** 2 + height_mm ** 2) ** 0.5) / 25.4))
+    return info
+
+
+def read_bytes(path, limit=4096):
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(limit)
+    except (OSError, ValueError):
+        return None
+
+
 def t_display():
     base = "/sys/class/drm"
     if not os.path.isdir(base):
@@ -769,8 +841,13 @@ def t_display():
             line = line.strip()
             if line and line not in modes:
                 modes.append(line)
-        connectors.append({"name": m.group(1), "status": status.strip(), "modes": modes})
-    return {"connectors": connectors,
+        connected = status.strip() == "connected"
+        connectors.append({"name": m.group(1), "status": status.strip(), "modes": modes,
+                           "monitor": parse_edid(read_bytes(os.path.join(base, entry, "edid")))
+                           if connected else None})
+    # The display in use: the first connected one that says what it is.
+    monitor = next((c["monitor"] for c in connectors if c["monitor"]), None)
+    return {"connectors": connectors, "monitor": monitor,
             "anyConnected": any(c["status"] == "connected" for c in connectors)}
 
 
@@ -1025,6 +1102,9 @@ def take_and_upload_screenshot(cfg, driver_id, command_id):
                                                         max(1, (len(data) + 512) // 1024))
 
 
+AGENT_STARTED = None  # (monotonic seconds, ISO time) once the agent is running
+
+
 def collect_telemetry(latency_ms=None):
     t = {}
 
@@ -1064,6 +1144,9 @@ def collect_telemetry(latency_ms=None):
     t["network"] = {"serverLatencyMs": round(latency_ms, 1) if latency_ms is not None else None}
     put("capabilities", t_capabilities)
     t["agentVersion"] = VERSION
+    # How long this driver program has been running (the Pi's own uptime is uptimeSec).
+    if AGENT_STARTED is not None:
+        t["driver"] = {"uptimeSec": int(time.monotonic() - AGENT_STARTED[0]), "startedAt": AGENT_STARTED[1]}
     return t
 
 
@@ -1315,6 +1398,8 @@ class Agent(object):
         self.auto_reloaded_for = None
         self.driver = None
         self.started_at = iso()
+        global AGENT_STARTED
+        AGENT_STARTED = (time.monotonic(), self.started_at)
         self.status = {}
 
     # -- persistence ---------------------------------------------------
@@ -1952,7 +2037,9 @@ class Kiosk(object):
         return False
 
     def launch(self, cfg, browser, first):
-        self.launched_offline = not self.wait_for_server(cfg, 90 if first else 20)
+        # The screen page keeps its own copy for when the server is away, so do not hold
+        # the display blank for long: a short wait covers the network coming up at boot.
+        self.launched_offline = not self.wait_for_server(cfg, 30 if first else 10)
         if self.stop_event.is_set():
             return False
         # A reload requested while we were waiting is satisfied by this launch.

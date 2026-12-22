@@ -3,7 +3,7 @@
 const { expand } = require('./permissions');
 
 // Users, roles and how a user's permissions are worked out. Provider-agnostic: the
-// ADMIN_PASSWORD login and a future Keycloak login both end in a users row whose roles
+// ADMIN_PASSWORD login and the Keycloak login both end in a users row whose roles
 // decide what they may do.
 module.exports = function userService(db) {
     const byIdentity = (provider, subject) => db.get('SELECT * FROM users WHERE provider = ? AND subject = ?', provider, subject);
@@ -14,11 +14,12 @@ module.exports = function userService(db) {
         return expand(rows.flatMap((r) => (Array.isArray(r.permissions) ? r.permissions : [])));
     }
 
-    // Called by an external identity provider (Keycloak) after a successful login.
-    // Creates or updates the user, then replaces their mapping-derived roles with the roles
-    // mapped from claimValues (e.g. Keycloak realm roles or groups). Manually assigned roles
-    // are kept.
-    const syncExternalUser = (provider, { subject, username, displayName, email }, claimValues = []) => db.tx(async () => {
+    // Called after a successful sign-in with an external identity provider (Keycloak).
+    // Creates or updates the user, then replaces the roles they get from the provider:
+    // the roles mapped from claimValues (their Keycloak roles or groups, Access page), plus
+    // the local roles named in alwaysRoles (the default role; Administrator for holders of
+    // the admin role). Roles an admin assigned by hand are kept.
+    const syncExternalUser = (provider, { subject, username, displayName, email }, claimValues = [], { alwaysRoles = [] } = {}) => db.tx(async () => {
         if (!subject) throw new Error('subject is required');
         const user = (await db.run(`INSERT INTO users (provider, subject, username, display_name, email) VALUES (?, ?, ?, ?, ?)
                                     ON CONFLICT (provider, subject) DO UPDATE SET
@@ -29,6 +30,9 @@ module.exports = function userService(db) {
                       SELECT DISTINCT ?::integer, role_id, 'mapping' FROM role_mappings
                       WHERE provider = ? AND claim_value = ANY(?::text[])
                       ON CONFLICT DO NOTHING`, user.id, provider, [...new Set(claimValues.map(String))]);
+        await db.run(`INSERT INTO user_roles (user_id, role_id, source)
+                      SELECT ?::integer, id, 'mapping' FROM roles WHERE name = ANY(?::text[])
+                      ON CONFLICT DO NOTHING`, user.id, [...new Set(alwaysRoles.map(String))]);
         return user;
     });
 

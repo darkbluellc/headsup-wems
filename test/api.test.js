@@ -544,7 +544,7 @@ test('a unit can be filled from an external schedule (medical director)', async 
 
     const onScreen = async () => {
         const res = await app.client().get(`/api/screen/${screenToken}/board`);
-        return { text: res.bytes.toString('utf8'), unit: res.data.board.units.find((u) => u.id === md.id) };
+        return { text: res.bytes.toString('utf8'), unit: res.data.board.units.find((u) => u.id === md.id), data: res.data };
     };
     let s = await onScreen();
     assert.deepEqual(s.unit.slots.map((x) => x.person), ['Ibrahim, Noor']);
@@ -563,11 +563,16 @@ test('a unit can be filled from an external schedule (medical director)', async 
 
     // A failed poll keeps the last answer; "nobody on" clears it; a wrong key is reported.
     answer = { nonsense: true };
+    const changedBefore = (await onScreen()).data.changedAt;
+    assert.deepEqual((await onScreen()).data.status.external, []);
     assert.equal((await admin.post('/api/admin/feeds/refresh')).data[md.id].ok, false);
     assert.deepEqual((await onScreen()).unit.slots.map((x) => x.person), ['Ibrahim, Noor']);
+    assert.deepEqual((await onScreen()).data.status.external, ['schedule'], 'the screen is told the schedule could not be fetched');
     answer = null;
     assert.equal((await admin.post('/api/admin/feeds/refresh')).data[md.id].ok, true);
     assert.deepEqual((await onScreen()).unit.slots, []);
+    assert.deepEqual((await onScreen()).data.status.external, []);
+    assert.equal((await onScreen()).data.changedAt, changedBefore, 'a schedule feed changing does not count as the board being updated');
     await admin.patch(`/api/admin/units/${md.id}`, { feedApiKey: 'wrong' });
     assert.match((await admin.get('/api/admin/catalog')).data.feeds[md.id].error, /refused the API key/);
 
@@ -579,4 +584,66 @@ test('a unit can be filled from an external schedule (medical director)', async 
     assert.equal((await app.ctx.db.get('SELECT feed_api_key FROM units WHERE id = ?', md.id)).feed_api_key, null);
     s = await onScreen();
     assert.equal(s.unit.feed, false);
+});
+
+test('a screen knows when its board was last changed, and what is the server\'s own answer', async (t) => {
+    const app = await start();
+    t.after(app.stop);
+    const admin = await app.admin();
+    const { unit, screen, screenToken } = await app.seed(admin);
+    const other = (await admin.post('/api/admin/units', { name: 'P2', kind: 'als' })).data;
+    const mine = (await admin.post('/api/admin/screens', { name: 'Bay TV', unitIds: [unit.id] })).data;
+    const mineToken = mine.url.split('/s/')[1];
+    const today = app.ctx.today();
+    const changedAt = async (token = mineToken) => (await app.client().get(`/api/screen/${token}/board`)).data.changedAt;
+    const tick = () => new Promise((r) => setTimeout(r, 5));
+
+    // Setting things up counted as changes.
+    const start0 = await changedAt();
+    assert.ok(start0 > Date.now() - 60000 && start0 <= Date.now());
+
+    // An edit to a unit this screen shows moves the time; one to a unit it does not show
+    // leaves it alone; so does an edit to a day that is not on the screen.
+    await tick();
+    const slots = (await admin.get(`/api/board/${today}`)).data.units.find((u) => u.id === unit.id).slots;
+    await admin.patch(`/api/board/${today}/units/${unit.id}/slots/${slots[0].key}`, { person: 'Chen, Morgan' });
+    const afterEdit = await changedAt();
+    assert.ok(afterEdit > start0);
+    await tick();
+    await admin.post(`/api/board/${today}/units/${other.id}/slots`, { start: '06:00', end: '18:00', person: 'Rivera, Alex' });
+    const far = time.addDays(today, 5);
+    const farSlots = (await admin.get(`/api/board/${far}`)).data.units.find((u) => u.id === unit.id).slots;
+    await admin.patch(`/api/board/${far}/units/${unit.id}/slots/${farSlots[0].key}`, { person: 'Hughes, Drew' });
+    assert.equal(await changedAt(), afterEdit);
+    assert.ok(await changedAt(screenToken) > afterEdit, 'the screen that shows every unit did change');
+
+    // Notes: every screen for an agency-wide one, only that station's screens otherwise.
+    const loc = (await admin.post('/api/admin/locations', { name: 'North Station' })).data;
+    const afterSetup = await changedAt();
+    await tick();
+    const note = (await admin.post('/api/admin/announcements', { body: 'For North only', locationId: loc.id })).data;
+    assert.equal(await changedAt(), afterSetup, 'a note for another station');
+    await admin.patch(`/api/admin/screens/${mine.id}`, { locationId: loc.id });
+    const moved = await changedAt();
+    assert.ok(moved > afterSetup, 'changing the screen itself counts');
+    await tick();
+    await admin.del(`/api/admin/announcements/${note.id}`);
+    assert.ok(await changedAt() > moved, 'removing its station\'s note counts');
+
+    // The screen page's own files, for showing the board with the server away.
+    const sw = await app.client().get('/screen-sw.js');
+    assert.equal(sw.status, 200);
+    assert.equal(sw.headers.get('service-worker-allowed'), '/s/');
+    const page = await app.client().get(`/s/${mineToken}`);
+    assert.equal(page.headers.get('x-headsup'), '1');
+    assert.match(page.headers.get('content-security-policy'), /connect-src 'self' https:\/\/www\.gstatic\.com;/);
+    assert.doesNotMatch((await app.client().get('/login')).headers.get('content-security-policy'), /gstatic/, 'only screens may ask the outside address');
+    assert.equal((await app.client().get(`/api/screen/${mineToken}/board`)).data.internetCheckUrl, 'https://www.gstatic.com/generate_204');
+
+    // Only the server's own "gone" clears a screen.
+    const gone = await app.client().get('/api/screen/not-a-token/board');
+    assert.equal(gone.status, 404);
+    assert.equal(gone.data.revoked, true);
+    assert.equal(gone.headers.get('x-headsup'), '1');
+    assert.equal(screen.id > 0, true);
 });

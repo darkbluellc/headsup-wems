@@ -58,6 +58,11 @@ body {
 #header .brand { display: flex; align-items: baseline; min-width: 0; }
 #logo { height: 1.9rem; max-width: 9rem; object-fit: contain; align-self: center; margin-right: 0.7rem; }
 #location { font-size: 0.8em; color: var(--header-dim); margin-left: 0.9rem; }
+#header .right { display: flex; align-items: baseline; gap: 1.1rem; flex: 0 0 auto; }
+/* When the board was last changed, and marks for what cannot be reached. Kept quiet. */
+#sync { display: flex; align-items: center; gap: 0.45rem; align-self: center; font-size: 0.72rem; color: var(--header-dim); white-space: nowrap; }
+#sync .warn { width: 1.15rem; height: 1.15rem; fill: none; stroke: #e0b252; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+#sync .warn .cut { stroke: var(--header-bg); stroke-width: 4.6; }
 #time { margin-left: 1.3rem; color: #ddd; font-variant-numeric: tabular-nums; }
 /* On a holiday an admin ticked in Settings, screen.js sets that holiday's colors (header,
    page tint, panel titles) and this ribbon of its colors runs under the header. */
@@ -129,16 +134,4 @@ body.holiday #time { color: var(--header-fg); }
 #qr-code svg { display: block; width: 100%; height: 100%; }
 #qr span { font-size: 0.6rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
 
-#status {
-  position: fixed;
-  left: 50%;
-  top: 0.4rem;
-  transform: translateX(-50%);
-  background: #b3261e;
-  color: #fff;
-  padding: 0.25rem 0.9rem;
-  border-radius: 1rem;
-  font-size: 0.8rem;
-  font-weight: 500;
-}
 [hidden] { display: none !important; }

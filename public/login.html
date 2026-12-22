@@ -12,17 +12,19 @@
 </head>
 <body>
   <div class="center-card"><div class="card">
-    <h1>Crew board admin</h1>
-    <p class="muted" id="intro">Sign in to manage the board.</p>
+    <h1 id="title">Crew board</h1>
+    <p class="muted" id="intro">Sign in to edit the board.</p>
+    <p class="error" id="notice" role="alert" hidden></p>
+    <p id="oidc" hidden style="margin-bottom:0.8rem"><a class="btn primary" id="oidc-link" style="width:100%"></a></p>
+    <p class="muted" id="or" hidden style="text-align:center;margin:0 0 0.8rem">or</p>
     <form id="form" hidden>
       <div class="field">
         <label for="password">Admin password</label>
-        <input id="password" type="password" autocomplete="current-password" required autofocus>
+        <input id="password" type="password" autocomplete="current-password" required>
       </div>
       <p class="error" id="error" hidden></p>
       <button class="primary" type="submit" style="width:100%">Sign in</button>
     </form>
-    <p id="oidc" hidden style="margin-top:0.8rem"><a class="btn" id="oidc-link" style="width:100%"></a></p>
   </div></div>
   <script type="module" src="/static/js/login.js"></script>
 </body>

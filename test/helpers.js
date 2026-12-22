@@ -11,6 +11,8 @@ const freshDb = () => dbLib.prepare(dbLib.embedded());
 async function start(overrides = {}, options = {}) {
     const cfg = { ...config, adminPassword: 'test-password', publicUrl: '', ...overrides };
     const inst = await createApp(cfg, { db: await freshDb(), startBackground: false, ...options });
+    // A new database starts with QR editing off; most tests are about it, so turn it on.
+    if (options.qrEditing !== false) await inst.ctx.settings.update({ qr_editing: '1' });
     await new Promise((resolve) => inst.server.listen(0, resolve));
     const base = `http://127.0.0.1:${inst.server.address().port}`;
 

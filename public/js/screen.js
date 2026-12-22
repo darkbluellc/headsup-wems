@@ -10,7 +10,6 @@ const $ = (id) => document.getElementById(id);
 let data = null; // last payload from /api/screen/:token/board
 let clockOffset = 0; // server time minus this device's time, so a Pi with a bad clock still shows the right time
 let buildId = null;
-let lastGood = Date.now();
 
 const now = () => new Date(Date.now() + clockOffset);
 
@@ -202,6 +201,8 @@ function tickClock() {
         if (data.board.units.some((u) => u.slots.some((s) => s.carry && s.endAt <= t))) render();
         load();
     }
+    updateStatus();
+    updateChangedAt();
     $('date').textContent = t.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
     $('time').textContent = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
     for (const shift of document.querySelectorAll('.shift')) {
@@ -212,9 +213,83 @@ function tickClock() {
     }
 }
 
-function setStatus(text) {
-    $('status').hidden = !text;
-    $('status').textContent = text || '';
+// ---------- what is reachable ----------
+// Three different failures, each with its own small mark in the header:
+//   external  the server is fine but could not get the weather or a schedule feed
+//   server    this screen cannot reach the crew board server (the internet works)
+//   internet  this screen has no internet connection at all
+// Whatever fails, the board stays up with what it last had.
+const DOWN_AFTER_MS = 10000; // ignore blips shorter than this
+const PROBE_EVERY_MS = 30000;
+let loadFailed = false;
+let downSince = null;
+let internetUp = null; // null = not known
+let probedAt = 0;
+let probing = false;
+
+// Asks the outside address the server named whether the internet is there. Only an
+// answer of any kind matters, so nothing is read from it.
+async function probeInternet() {
+    const url = data && data.internetCheckUrl;
+    if (!url || probing) return;
+    probing = true;
+    probedAt = Date.now();
+    try {
+        await fetch(url, { mode: 'no-cors', cache: 'no-store', signal: AbortSignal.timeout(8000) });
+        internetUp = true;
+    } catch {
+        internetUp = false;
+    } finally {
+        probing = false;
+    }
+}
+
+function updateStatus() {
+    const down = loadFailed || !socket.connected;
+    if (!down) {
+        downSince = null;
+        internetUp = null;
+    } else if (!downSince) {
+        downSince = Date.now();
+        probedAt = 0;
+    }
+    const shownDown = down && Date.now() - downSince >= DOWN_AFTER_MS;
+    if (shownDown && navigator.onLine !== false && Date.now() - probedAt >= PROBE_EVERY_MS) probeInternet();
+    const noInternet = shownDown && (navigator.onLine === false || internetUp === false);
+    // (An SVG element has no `hidden` property, only the attribute.)
+    const mark = (id, on) => $(id).toggleAttribute('hidden', !on);
+    mark('warn-internet', noInternet);
+    mark('warn-server', shownDown && !noInternet);
+    // What the server could not fetch is only known, and only shown, while it can be reached.
+    const external = (data && data.status && data.status.external) || [];
+    mark('warn-external', !down && external.length > 0);
+    $('warn-external').querySelector('title').textContent = `Could not be fetched: ${external.join(', ')}`;
+}
+
+// When someone last changed what this screen shows (never the weather or a schedule
+// feed): the time alone for today, with the day for older.
+function updateChangedAt() {
+    const at = data && data.changedAt;
+    $('updated').hidden = !at;
+    if (!at) return;
+    const d = new Date(at + clockOffset);
+    const t = now();
+    const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    const days = Math.round((new Date(t.getFullYear(), t.getMonth(), t.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 86400000);
+    const day = days <= 0 ? '' : days < 7 ? `${d.toLocaleDateString(undefined, { weekday: 'short' })} `
+        : `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}, `;
+    $('updated').textContent = `Updated ${day}${hm}`;
+}
+
+// Reloads the page, but only when there is a page to load: a reload while the server is
+// away would swap the board for the browser's error page.
+async function safeReload() {
+    try {
+        const res = await fetch(location.pathname, { cache: 'no-store' });
+        if (res.ok) location.reload();
+    } catch {
+        // not now; the board stays as it is
+    }
 }
 
 // ---------- data ----------
@@ -229,13 +304,15 @@ async function load() {
         try {
             const query = previewHoliday ? `?holiday=${encodeURIComponent(previewHoliday)}` : '';
             const res = await fetch(`/api/screen/${encodeURIComponent(token)}/board${query}`, { cache: 'no-store' });
-            if (res.status === 404) return revoked();
+            // Only the server's own "this link is gone" clears the screen. Any other failure,
+            // a proxy's error page included, leaves the last board up.
+            if (res.status === 404 && (await res.json().catch(() => null) || {}).revoked) return revoked();
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             const sent = Date.now();
             data = await res.json();
             clockOffset = data.serverTime - sent;
             if (Math.abs(clockOffset) < 2000) clockOffset = 0;
-            lastGood = Date.now();
+            loadFailed = false;
             try {
                 localStorage.setItem(CACHE_KEY, JSON.stringify(data));
             } catch {
@@ -245,6 +322,7 @@ async function load() {
             tickClock();
         } catch (err) {
             console.warn('board load failed', err);
+            loadFailed = true;
         } finally {
             loading = null;
             if (queued) {
@@ -280,18 +358,13 @@ try {
 }
 
 const socket = io({ auth: { screenToken: token }, transports: ['websocket', 'polling'] });
-socket.on('connect', () => {
-    setStatus('');
-    load();
-});
-socket.on('disconnect', () => setStatus('Reconnecting…'));
+socket.on('connect', () => load());
 socket.on('connect_error', (err) => {
     if (err && err.message === 'invalid screen') revoked();
-    else setStatus('Reconnecting…');
 });
 socket.on('hello', (h) => {
     // The server restarted with a new build: reload to pick up new page code.
-    if (buildId && h.buildId !== buildId) location.reload();
+    if (buildId && h.buildId !== buildId) safeReload();
     buildId = h.buildId;
 });
 socket.on('board:changed', () => load());
@@ -309,20 +382,36 @@ socket.on('qr', (qr) => {
     $('footer').hidden = $('notes').hidden && $('weather').hidden && $('qr').hidden;
     fit();
 });
-socket.on('reload', () => location.reload());
+socket.on('reload', safeReload);
 socket.on('revoked', revoked);
 
 setInterval(tickClock, 1000);
 setInterval(load, 5 * 60 * 1000); // safety net if a push is ever missed
-setInterval(() => {
-    if (!socket.connected && Date.now() - lastGood > 60000) {
-        const mins = Math.round((Date.now() - lastGood) / 60000);
-        setStatus(`Offline for ${mins} min — showing the last known board`);
-    }
-}, 15000);
 window.addEventListener('resize', fit);
 document.fonts && document.fonts.ready.then(fit);
+window.addEventListener('online', updateStatus);
+window.addEventListener('offline', updateStatus);
 tickClock();
+
+// Keeps a copy of this page and its files, so a screen that restarts with the server or
+// the network down still comes up with the last board (see screen-sw.js). Browsers only
+// allow this over https or on localhost.
+if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/screen-sw.js', { scope: '/s/' }).catch((err) => console.warn('offline copy not available', err));
+    // The first visit loads before the service worker is in charge, so it would miss this
+    // page and its scripts. Store the page and every file it used (same cache name as in
+    // screen-sw.js); a file that cannot be fetched right now keeps its older copy.
+    navigator.serviceWorker.ready.then(async () => {
+        const cache = await caches.open('headsup-screen-v1');
+        const urls = new Set([location.pathname, '/socket.io/socket.io.js']);
+        for (const entry of performance.getEntriesByType('resource')) {
+            const u = new URL(entry.name);
+            const live = u.pathname.startsWith('/api/') || (u.pathname.startsWith('/socket.io/') && u.search);
+            if (u.origin === location.origin && !live) urls.add(u.pathname + u.search);
+        }
+        await Promise.all([...urls].map((u) => cache.add(u).catch(() => {})));
+    }).catch(() => {});
+}
 
 // Ask the browser to keep the display awake (the Pi driver also disables blanking).
 if ('wakeLock' in navigator) {

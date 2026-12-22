@@ -78,6 +78,8 @@ export function DriversPage({ meta, socket }) {
                             <div><dt>Network</dt><dd>${t.wifi ? `${t.wifi.ssid || 'Wi-Fi'} ${t.wifi.signalDbm != null ? `${t.wifi.signalDbm} dBm` : ''}` : (t.ips ? 'Wired' : '—')}</dd></div>
                             <div><dt>CPU temp</dt><dd>${t.cpu && t.cpu.tempC != null ? `${t.cpu.tempC}°C` : '—'}</dd></div>
                             <div><dt>Uptime</dt><dd>${duration(t.uptimeSec)}</dd></div>
+                            <div><dt>Driver running</dt><dd>${t.driver ? duration(t.driver.uptimeSec) : '—'}</dd></div>
+                            <div><dt>Display</dt><dd>${(t.display && monitorText(t.display.monitor)) || '—'}</dd></div>
                             <div><dt>Browser</dt><dd class=${t.kiosk && t.kiosk.running === false ? 'bad' : ''}>${t.kiosk ? (t.kiosk.running ? 'Running' : 'Not running') : '—'}</dd></div>
                             <div><dt>Latency</dt><dd>${t.network && t.network.serverLatencyMs != null ? `${Math.round(t.network.serverLatencyMs)} ms` : '—'}</dd></div>
                             <div><dt>Driver version</dt><dd>${d.version || '—'} ${release && d.version && (d.updateAvailable
@@ -166,6 +168,20 @@ function DriverModal({ driver, cat, close, done }) {
         <//>`;
 }
 
+// The TV or monitor as it describes itself: "Samsung QN55Q60 · 55″ · 3840x2160".
+function monitorText(m, full = false) {
+    if (!m) return null;
+    const name = [m.maker || m.makerId, m.model && m.model !== (m.maker || '').toUpperCase() ? m.model : null].filter(Boolean).join(' ');
+    return [
+        name || null,
+        m.diagonalIn ? `${m.diagonalIn}″` : null,
+        full && m.widthCm ? `${m.widthCm} × ${m.heightCm} cm` : null,
+        m.native || null,
+        full && m.year ? `made ${m.year}` : null,
+        full && m.serial ? `serial ${m.serial}` : null,
+    ].filter(Boolean).join(' · ') || null;
+}
+
 function DetailsModal({ id, close }) {
     const [data] = useLoad(() => api('GET', `/api/admin/drivers/${id}`), [id]);
     if (!data) return null;
@@ -186,6 +202,7 @@ function DetailsModal({ id, close }) {
         ['Serial', t.serial || '—'],
         ['OS', [t.os, t.kernel, t.arch].filter(Boolean).join(' · ') || '—'],
         ['Uptime', `${duration(t.uptimeSec)}${t.bootTime ? ` (booted ${fmtDateTime(t.bootTime)})` : ''}`],
+        ['Driver running for', t.driver ? `${duration(t.driver.uptimeSec)}${t.driver.startedAt ? ` (started ${fmtDateTime(t.driver.startedAt)})` : ''}` : '—'],
         ['Addresses', ((t.ips || []).map((i) => `${i.address} on ${i.iface}${i.mac ? ` [${i.mac}]` : ''}`).join('\n')) || '—'],
         ['Seen from', d.remoteIp || '—'],
         ['Gateway', t.defaultGateway || '—'],
@@ -195,7 +212,8 @@ function DetailsModal({ id, close }) {
         ['Memory', t.memory ? `${t.memory.availableMb} MB free of ${t.memory.totalMb} MB (${pct(t.memory.totalMb - t.memory.availableMb, t.memory.totalMb)} used)` : '—'],
         ['Disk', t.disk ? `${t.disk.freeGb} GB free of ${t.disk.totalGb} GB` : '—'],
         ['Power', th ? ([th.undervoltageNow && 'undervoltage now', th.undervoltageOccurred && 'undervoltage since boot', th.throttledNow && 'throttled now', th.throttledOccurred && 'throttled since boot', th.softTempLimitNow && 'temperature limit now'].filter(Boolean).join(', ') || `OK (${th.raw})`) : '—'],
-        ['Display', t.display ? ((t.display.connectors || []).map((c) => `${c.name}: ${c.status}${c.modes && c.modes[0] ? ` ${c.modes[0]}` : ''}`).join('\n') || '—') : '—'],
+        ['Display', (t.display && monitorText(t.display.monitor, true)) || '—'],
+        ['Video outputs', t.display ? ((t.display.connectors || []).map((c) => `${c.name}: ${c.status}${c.modes && c.modes[0] ? ` ${c.modes[0]}` : ''}`).join('\n') || '—') : '—'],
         ['Browser', t.kiosk ? `${t.kiosk.running ? 'Running' : 'Not running'}${t.kiosk.browser ? ` · ${t.kiosk.browser}` : ''}${t.kiosk.sessionType ? ` · ${t.kiosk.sessionType}` : ''}${t.kiosk.restarts != null ? ` · ${t.kiosk.restarts} restarts` : ''}` : '—'],
         ['Clock', t.time ? `${t.time.localTime || ''} ${t.time.timezone || ''} · ${t.time.ntpSynced ? 'synced' : t.time.ntpSynced === false ? 'NOT synced' : 'sync unknown'}` : '—'],
     ];

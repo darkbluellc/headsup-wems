@@ -5,7 +5,7 @@ const time = require('../time');
 
 // Routes for screens, QR/board editors and Pi drivers.
 module.exports = function publicRoutes(app, ctx) {
-    const { db, board, screens, drivers, audit, settings, auth, realtime, weather, logos, sun, holidays, sessions, today, config } = ctx;
+    const { db, board, screens, drivers, audit, changes, settings, auth, realtime, weather, feeds, logos, sun, holidays, sessions, today, config, qrEditing } = ctx;
 
     const screenFromBearer = async (req) => {
         const m = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '');
@@ -16,9 +16,22 @@ module.exports = function publicRoutes(app, ctx) {
     // ---------- screens ----------
     app.get('/api/screen/:token/board', async (req, res) => {
         const screen = await screens.byToken(req.params.token);
-        if (!screen || !screen.active) return res.status(404).json({ error: 'Screen not found' });
+        // `revoked` tells the page this is the server's own answer: the link is gone for
+        // good. Any other failure (a proxy's error page included) leaves the board up.
+        if (!screen || !screen.active) return res.status(404).json({ error: 'Screen not found', revoked: true });
         const s = await screens.getWithLocation(screen.id);
         const now = Date.now();
+        const live = await board.getLiveBoard({ unitIds: screens.unitIds(s), locationId: s.location_id, now });
+        // When someone last changed anything this screen shows. Weather and schedule feeds
+        // are left out: the server does not control those.
+        const scopes = ['config', `screen:${s.id}`, changes.noteScope(null), s.location_id && changes.noteScope(s.location_id)];
+        for (const u of live.units) {
+            for (const d of [-1, 0, 1]) scopes.push(changes.unitScope(u.id, time.addDays(u.date, d)));
+        }
+        // Data from outside that could not be fetched: the weather, or a unit's schedule feed.
+        const external = [];
+        if (s.show_weather && settings.get('weather_lat') && settings.get('weather_lon') && !weather.ok()) external.push('weather');
+        if (live.units.some((u) => u.feed && u.feedStatus && !u.feedStatus.ok)) external.push('schedule');
         res.json({
             screen: {
                 id: s.id,
@@ -31,13 +44,16 @@ module.exports = function publicRoutes(app, ctx) {
                 // screen's address shows any of them, to try one out.
                 holiday: holidays.forScreen(now, typeof req.query.holiday === 'string' ? req.query.holiday : null),
                 logoUrl: await logos.forScreen(s),
-                showQr: s.show_qr,
+                showQr: s.show_qr && qrEditing(),
                 showWeather: s.show_weather,
                 showAnnouncements: s.show_announcements,
             },
             org: { name: settings.get('org_name'), announcementsTitle: settings.get('announcements_title') },
-            board: await board.getLiveBoard({ unitIds: screens.unitIds(s), locationId: s.location_id, now }),
+            board: live,
             weather: s.show_weather ? weather.current() : null,
+            changedAt: await changes.latest(scopes.filter(Boolean)),
+            status: { external },
+            internetCheckUrl: config.internetCheckUrl || null,
             serverTime: now,
         });
     });
@@ -129,7 +145,7 @@ module.exports = function publicRoutes(app, ctx) {
         return {
             station: screen.location_id ? { id: screen.location_id, name: screen.location_name } : null,
             notes: rows.map((a) => ({
-                id: a.id, body: a.body, scope: a.location_id ? 'station' : 'agency',
+                id: a.id, body: a.body, scope: a.location_id ? 'station' : 'agency', locationId: a.location_id,
                 startDate: a.start_date, endDate: a.end_date, author: a.qr_author, removable: Boolean(a.qr_author),
             })),
         };
@@ -157,6 +173,7 @@ module.exports = function publicRoutes(app, ctx) {
         const { id } = (await db.run(`INSERT INTO announcements (body, start_date, end_date, location_id, sort, qr_author)
                                       VALUES (?, NULL, ?, ?, ?, ?) RETURNING id`, text, last, locationId, s, req.principal.name)).rows[0];
         await audit.log(req, 'announcement.create', `announcement:${id}`, { text, end: last, locationId, via: 'qr' });
+        await changes.mark(changes.noteScope(locationId));
         realtime.boardChanged(null);
         res.json({ ok: true, id });
     });
@@ -167,6 +184,7 @@ module.exports = function publicRoutes(app, ctx) {
         if (!note.removable) return res.status(403).json({ error: 'Only an admin can remove that note' });
         await db.run('DELETE FROM announcements WHERE id = ?', note.id);
         await audit.log(req, 'announcement.delete', `announcement:${note.id}`, { text: note.body, via: 'qr' });
+        await changes.mark(changes.noteScope(note.locationId));
         realtime.boardChanged(null);
         res.json({ ok: true });
     });
@@ -216,6 +234,7 @@ module.exports = function publicRoutes(app, ctx) {
     const mutate = [canEdit, requireName, checkDate, checkUnit];
     const done = async (req, res, action, details) => {
         await audit.log(req, action, `unit:${req.unitId}@${req.params.date}`, details);
+        await changes.mark(changes.unitScope(req.unitId, req.params.date));
         realtime.boardChanged(req.params.date);
         res.json({ ok: true });
     };
@@ -256,11 +275,13 @@ module.exports = function publicRoutes(app, ctx) {
             if (scope && !scope.includes(unitId)) return res.status(403).json({ error: 'That unit is not on this screen' });
             const r = await board.showUnit(date, unitId);
             await audit.log(req, 'board.unit_show', `unit:${r.id}@${date}`, { name: r.name });
+            await changes.mark(changes.unitScope(r.id, date));
             realtime.boardChanged(date);
             return res.json({ ok: true, id: r.id });
         }
         const r = await board.addOneOffUnit(date, body);
         await audit.log(req, 'board.unit_add', `unit:${r.id}@${date}`, { name: r.name });
+        await changes.mark(changes.unitScope(r.id, date));
         realtime.boardChanged(date);
         res.json({ ok: true, id: r.id });
     });

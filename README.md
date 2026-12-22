@@ -21,13 +21,35 @@ drive the TVs and report their health back.
   of the unit's next day (everyone starting at its earliest time), named by its weekday,
   so the crew coming on after the last shift is always in view. It is left out for a day
   the unit is down or not on the board.
+- **Keeps showing through an outage**: a screen that loses the server or the internet
+  keeps the board it last had, the clock keeps running and shifts keep moving on, and it
+  catches up by itself when the connection returns. The page and its files are kept in
+  the browser (a service worker), so even a Pi that restarts with no network comes back
+  up with the last board. That part needs the screen to be opened over HTTPS (or on
+  localhost).
+- **Status marks**: small amber marks in the header, beside the date, say what is wrong
+  and are otherwise absent. A crossed-out *cloud*: the server could not get the weather
+  or an on-call schedule (outside data). A crossed-out *server*: the screen cannot reach
+  this server, but the internet works. A crossed-out *globe*: the screen has no internet
+  at all. To tell the last two apart the screen asks `INTERNET_CHECK_URL` (a small
+  Google address by default) only while the server is out of reach.
+- **"Updated" time**: beside the marks, small, is when a person last changed something
+  this screen shows: a crew member, a vehicle, a unit's status or note, a note for that
+  screen, the units or the screen's own settings. Weather and on-call schedules do not
+  move it, and neither does an edit to a unit or a day the screen does not show.
 - **Light and dark**: a screen follows the sun by default (dark from 15 minutes before
   sunset to 15 minutes after sunrise, worked out from the weather location) or is forced
   light or dark. TVs are expected to stay on; nothing blanks them.
 - **Logos**: one logo in the header of every screen, with a different logo or none on
   individual screens.
-- **QR editing** (`/e/<token>` → `/edit`): the code in the corner of a screen changes every
-  5 minutes. Scanning it gives that phone a 1-hour edit session for the units on that
+- **Editing after signing in**: people sign in at `/login` with Keycloak from any phone or
+  computer and edit the crew for any unit, today and the days ahead, and add or remove
+  notes, each tagged with one station or with every screen. See [Keycloak sign-in](#keycloak-sign-in).
+- **QR editing** (`/e/<token>` → `/edit`), for editing without signing in. It is a switch
+  in Settings ("Anyone can edit by scanning a screen's QR code"): off on a new
+  installation, and screens then show no code; an installation that was already in use
+  keeps it on until someone turns it off. With it on, the code in the corner of a screen
+  changes every 5 minutes. Scanning it gives that phone a 1-hour edit session for the units on that
   screen, for today and the next 7 days (configurable). Editors must give their name; the
   phone remembers it in a long-lived cookie, so they are asked again only on a new device
   or after clearing cookies. Every change is written to the audit log.
@@ -64,10 +86,13 @@ drive the TVs and report their health back.
   right now every 5 minutes, sending the unit's key in an `x-api-key` header, and pushes
   any change to the screens. See [Schedule feeds](#schedule-feeds).
 - **Admin** (`/admin`): units, board sections, vehicles, locations, notes, people, screens,
-  drivers, roles, audit log and settings. Sign in with `ADMIN_PASSWORD`.
+  drivers, roles, audit log and settings. Each person sees the pages their roles allow
+  (someone with only the Editor role sees Board and Notes). Sign in with Keycloak, or
+  with `ADMIN_PASSWORD` as Administrator.
 - **Raspberry Pi driver** (`driver/`): opens a screen full screen at boot, turns off sleep
   and screen blanking, restarts the browser if it dies, and reports IP addresses, Wi-Fi
-  signal, temperature, power problems, display and browser state to the Drivers page.
+  signal, temperature, power problems, the TV's make, model and size, how long the Pi
+  and the driver have been running, and browser state to the Drivers page.
   Admins can restart the browser or reboot a Pi from there, take a screenshot to see what
   a TV is really showing, and update a Pi's driver to the version on the server (the Pi
   checks the download and goes back to the old version by itself if the new one fails).
@@ -157,8 +182,9 @@ page shows the error.
 | Who | How they get in | What they can do |
 | --- | --- | --- |
 | A screen | Its secret URL | Read the board for its units |
-| QR editor | Scans the code on a screen (valid 5 min, session 1 h) and gives a name | Edit the board for that screen's units, today and the next 7 days (configurable) |
-| Signed-in user | `ADMIN_PASSWORD` today; Keycloak later | Whatever their roles allow |
+| QR editor (only while QR editing is on in Settings) | Scans the code on a screen (valid 5 min, session 1 h) and gives a name | Edit the board for that screen's units, today and the next 7 days (configurable) |
+| Signed-in user | Keycloak, with the required role | Whatever their roles here allow. Everyone starts as an Editor: crew for any unit, today and the next 7 days, and notes |
+| Administrator | Keycloak with the admin role, or `ADMIN_PASSWORD` | Everything |
 | Pi driver | The screen URL it was installed with | Send health reports and screenshots, receive restart/reboot/screenshot/update commands |
 
 Permissions are grouped into roles (Access page). Every admin route checks a permission,
@@ -167,13 +193,51 @@ never "is admin", so new roles need no code changes.
 Updating a Pi's driver has its own permission (`drivers.update`), because it decides what
 program the Pis run. Only the Administrator role has it until you add it to another role.
 
-### Keycloak (planned)
+### Keycloak sign-in
 
-Not built yet, but the pieces it needs are in place: users are stored per identity
-provider, roles are sets of permissions, the Access page maps Keycloak roles or groups to
-local roles, and `users.syncExternalUser()` applies those mappings at sign-in. What is
-left is the OIDC redirect and callback; the steps are written out in
-[src/auth/oidc.js](src/auth/oidc.js).
+Sign-in uses OpenID Connect (authorization code with PKCE), set up with environment
+variables; nothing about it is stored in the database.
+
+In Keycloak, in the realm your staff are in:
+
+1. Create a client (for example `headsup`): OpenID Connect, *Client authentication* on,
+   *Standard flow* only.
+   - Valid redirect URI: `<PUBLIC_URL>/auth/oidc/callback`
+   - Valid post logout redirect URI: `<PUBLIC_URL>/login`
+2. Create a realm role named `headsup` and give it to everyone who may edit the board
+   (directly, through a group, or as a composite of an existing role). Optionally create
+   `headsup-admin` for administrators.
+3. Copy the client secret from the client's Credentials tab.
+
+Then set, and restart the server:
+
+```sh
+OIDC_ENABLED=true
+OIDC_ISSUER=https://keycloak.example.org/realms/wems
+OIDC_CLIENT_ID=headsup
+OIDC_CLIENT_SECRET=...
+OIDC_REQUIRED_ROLE=headsup          # needed to get in at all (the default)
+OIDC_ADMIN_ROLE=headsup-admin       # optional: holders are Administrators here
+```
+
+How roles work from there:
+
+- Without the required role a person is turned away at sign-in and told which role to
+  ask for. No account is made for them.
+- Everyone who gets in has the **Editor** role here (`OIDC_DEFAULT_ROLE`): edit crew on
+  the board for today and the days ahead, for any unit, and manage notes. Change what
+  Editors can do on the Access page, like any other role.
+- An administrator gives a person more roles on the **Access** page (Users → Edit):
+  Scheduler, IT, Administrator, or roles you create. Those stay through later sign-ins.
+  "Allowed to sign in" turns one person off without touching Keycloak.
+- Optionally, "Keycloak role mappings" on the same page hand out a role here to everyone
+  holding a given Keycloak role or group, checked again at every sign-in.
+- Roles are read from the `realm_access.roles` claim (`OIDC_ROLE_CLAIM`) of the ID token,
+  the access token and, failing those, the userinfo endpoint, so Keycloak's defaults work
+  without adding a mapper. For client roles use `resource_access.<client>.roles`.
+- Signing out here also signs the person out of Keycloak.
+- `ADMIN_PASSWORD` keeps working beside it as a way in when Keycloak is down. Leave it
+  empty to turn it off once an administrator can sign in through Keycloak.
 
 ## Layout
 
@@ -182,11 +246,12 @@ server.js            entry point
 src/app.js           Express app, pages, sign-in, background jobs
 src/db.js            Postgres access, schema (migrations) and seed data
 src/realtime.js      Socket.IO push and QR rotation
-src/auth/            sessions, permissions, users/roles, QR tokens, OIDC seam
+src/auth/            sessions, permissions, users/roles, QR tokens, Keycloak (OIDC) sign-in
 src/services/        board logic, schedule feeds, screens, logos, sunset times, drivers,
                      weather, settings, audit
 src/routes/          public (screens, editors, drivers) and admin APIs
-public/              screen, edit and admin pages (no build step)
+public/              screen, edit and admin pages (no build step); screen-sw.js keeps
+                     a screen's page for when the server is away
 scripts/             deploy.sh (build, push, redeploy) and the demo seed
 driver/              Raspberry Pi kiosk driver and installer (see driver/README.md)
 test/                node --test suites

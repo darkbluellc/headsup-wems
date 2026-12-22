@@ -18,6 +18,7 @@ const logoService = require('./services/logos');
 const sunService = require('./services/sun');
 const holidayService = require('./services/holidays');
 const weatherService = require('./services/weather');
+const changeService = require('./services/changes');
 const sessionStore = require('./auth/sessions');
 const userService = require('./auth/users');
 const authMiddleware = require('./auth/middleware');
@@ -49,11 +50,12 @@ async function createApp(config, { db: givenDb, startBackground = true, fetchImp
     const holidays = holidayService(settings);
     const drivers = driverService(db, { driverFile: path.join(ROOT, 'driver', 'headsup_driver.py') });
     const audit = auditService(db);
+    const changes = changeService(db);
     const sessions = sessionStore(db, config);
     const users = userService(db);
     const auth = authMiddleware({ sessions, users, screens, settings });
     const qr = qrTokens(settings.get('app_secret'), config.qr);
-    const oidc = oidcLib(config);
+    const qrEditing = () => settings.get('qr_editing') === '1';
 
     const app = express();
     app.set('trust proxy', config.trustProxy);
@@ -70,17 +72,34 @@ async function createApp(config, { db: givenDb, startBackground = true, fetchImp
     }
     const baseUrl = (req) => baseUrlFrom(req.headers, req.secure);
 
-    realtime = realtimeLib(io, { screens, sessions, auth, qr, baseUrlFrom, buildId });
-    const weather = weatherService(settings, { userAgent: config.weatherUserAgent, onChange: realtime.weatherChanged });
+    realtime = realtimeLib(io, { screens, sessions, auth, qr, qrEditing, baseUrlFrom, buildId });
+    const weather = weatherService(settings, {
+        userAgent: config.weatherUserAgent,
+        onChange: realtime.weatherChanged,
+        // Screens mark weather they could not get, so tell them when that starts or ends.
+        onHealth: () => realtime.boardChanged(null),
+    });
 
     const today = () => time.boardDate(new Date(), settings.get('board_rollover'));
-    const ctx = { config, db, settings, board, screens, drivers, audit, sessions, users, auth, qr, oidc, realtime, weather, feeds, logos, sun, holidays, today, baseUrl };
+    const ctx = { config, db, settings, board, screens, drivers, audit, changes, sessions, users, auth, qr, qrEditing, realtime, weather, feeds, logos, sun, holidays, today, baseUrl };
+    const oidc = oidcLib(config, { fetchImpl });
+    ctx.oidc = oidc;
 
     // ---- common middleware ----
+    const csp = (connect = '') => "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        + `img-src 'self' data:; font-src 'self'; connect-src 'self'${connect}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`;
+    // The one outside address a screen may ask, to tell a server outage from an internet one.
+    let internetCheck = null;
+    try {
+        if (config.internetCheckUrl) internetCheck = new URL(config.internetCheckUrl);
+    } catch {
+        console.warn('[config] INTERNET_CHECK_URL is not a valid address; the internet check is off');
+    }
     app.use((req, res, next) => {
         res.set({
-            'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-                + "img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+            'Content-Security-Policy': csp(),
+            // Marks an answer as this server's own, not an error page from a proxy in front.
+            'X-Headsup': '1',
             'Referrer-Policy': 'no-referrer',
             'X-Content-Type-Options': 'nosniff',
             'X-Frame-Options': 'DENY',
@@ -98,6 +117,11 @@ async function createApp(config, { db: givenDb, startBackground = true, fetchImp
     // Always revalidate, so screens pick up new page code as soon as the server is updated.
     const staticOpts = { maxAge: 0, etag: true };
     app.use('/static', express.static(PUBLIC, { ...staticOpts, index: false }));
+    // The screen page's service worker. It lives at the top so it may cover /s/.
+    app.get('/screen-sw.js', (req, res) => {
+        res.set({ 'Service-Worker-Allowed': '/s/', 'Cache-Control': 'no-cache' });
+        res.type('text/javascript').sendFile(path.join(PUBLIC, 'screen-sw.js'));
+    });
     app.get('/vendor/htm-preact.mjs', (req, res) => {
         res.type('text/javascript').sendFile(path.join(ROOT, 'node_modules/htm/preact/standalone.module.js'), staticOpts);
     });
@@ -133,18 +157,21 @@ async function createApp(config, { db: givenDb, startBackground = true, fetchImp
     app.get('/s/:token', async (req, res) => {
         const screen = await screens.byToken(req.params.token);
         if (!screen || !screen.active) return res.status(404).sendFile(path.join(PUBLIC, 'not-found.html'));
+        if (internetCheck) res.set('Content-Security-Policy', csp(` ${internetCheck.origin}`));
         page('screen.html')(req, res);
     });
 
     app.get('/e/:token', async (req, res) => {
         const screen = await qr.verify(req.params.token, screens.get);
         res.set('Cache-Control', 'no-store');
-        if (!screen) return res.status(410).sendFile(path.join(PUBLIC, 'expired.html'));
         // A signed-in user who can already edit keeps their own session (and their name in
         // the audit log) instead of being downgraded to an anonymous QR session.
         if (req.principal && req.principal.kind === 'user' && req.principal.permissions.has('board.edit')) {
             return res.redirect('/admin#board');
         }
+        // With QR editing off, editing needs a sign-in, whatever code was scanned.
+        if (!qrEditing()) return res.redirect('/login');
+        if (!screen) return res.status(410).sendFile(path.join(PUBLIC, 'expired.html'));
         // The name this phone gave before (kept in a long-lived cookie), so people are only
         // asked once per device.
         const prev = (req.principal && req.principal.kind === 'qr' && req.principal.name) || sessions.rememberedName(req);
@@ -162,6 +189,7 @@ async function createApp(config, { db: givenDb, startBackground = true, fetchImp
 
     app.get('/edit', (req, res) => {
         if (!req.principal || !req.principal.permissions.has('board.edit')) {
+            if (!qrEditing()) return res.redirect('/login');
             return res.status(401).sendFile(path.join(PUBLIC, 'expired.html'));
         }
         page('edit.html')(req, res);
@@ -197,10 +225,11 @@ async function createApp(config, { db: givenDb, startBackground = true, fetchImp
         res.json({ ok: true });
     });
 
-    async function createUserSession(req, res, user) {
+    // `data` is kept with the session (the identity provider's token, for signing out there).
+    async function createUserSession(req, res, user, data = {}) {
         if (req.principal && req.principal.session) await sessions.destroy(req.principal.session);
         const { token, expiresAt } = await sessions.create({
-            kind: 'user', userId: user.id, ttlMs: config.adminSessionHours * 3600000, ip: req.ip, userAgent: req.headers['user-agent'],
+            kind: 'user', userId: user.id, data, ttlMs: config.adminSessionHours * 3600000, ip: req.ip, userAgent: req.headers['user-agent'],
         });
         sessions.setCookie(res, token, expiresAt);
         await users.recordLogin(user.id);
@@ -210,13 +239,19 @@ async function createApp(config, { db: givenDb, startBackground = true, fetchImp
     ctx.createUserSession = createUserSession;
 
     app.post('/auth/logout', async (req, res) => {
-        if (req.principal && req.principal.session) await sessions.destroy(req.principal.session);
+        const session = req.principal && req.principal.session;
+        if (session) await sessions.destroy(session);
         sessions.clearCookie(res);
-        res.json({ ok: true });
+        // Someone who signed in with Keycloak is signed out there too, or the next
+        // "Sign in" on a shared computer would let them straight back in.
+        const redirect = oidc.enabled && session && session.kind === 'user'
+            ? await oidc.logoutUrl(session.data, `${baseUrl(req)}/login`).catch(() => null) : null;
+        res.json({ ok: true, redirect });
     });
     app.get('/auth/methods', (req, res) => res.json({
         password: Boolean(config.adminPassword),
         oidc: oidc.enabled ? { name: oidc.displayName, url: '/auth/oidc/login' } : null,
+        orgName: settings.get('org_name'),
     }));
     app.get('/auth/oidc/login', (req, res) => (oidc.enabled ? oidc.login(req, res, ctx) : res.sendStatus(404)));
     app.get('/auth/oidc/callback', (req, res) => (oidc.enabled ? oidc.callback(req, res, ctx) : res.sendStatus(404)));
@@ -258,6 +293,7 @@ async function createApp(config, { db: givenDb, startBackground = true, fetchImp
             for (const id of await drivers.sweepOffline(config.drivers.offlineAfterSeconds)) realtime.driversChanged(id);
         });
         // Tell screens when any unit's board day rolls over.
+        job('changes', 6 * 3600000, () => changes.prune(time.addDays(today(), -14)));
         let lastDays = await board.liveSignature();
         job('rollover', 20000, async () => {
             const days = await board.liveSignature();

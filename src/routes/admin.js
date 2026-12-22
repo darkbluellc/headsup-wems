@@ -15,11 +15,16 @@ const idOf = (req) => {
 // Admin API. Every route is gated by a permission, never by "is admin", so roles (and later
 // Keycloak-mapped roles) decide who can do what.
 module.exports = function adminRoutes(ctx) {
-    const { db, auth, audit, realtime, screens, drivers, settings, weather, feeds, logos, baseUrl, config, oidc, holidays } = ctx;
+    const { db, auth, audit, changes, realtime, screens, drivers, settings, weather, feeds, logos, baseUrl, config, oidc, holidays } = ctx;
     const r = express.Router();
     r.use(auth.requireUser);
     const perm = auth.requirePerm;
-    const changed = (date = null) => realtime.boardChanged(date);
+    // Something people set up was changed: note when (for the "Updated" time on screens)
+    // and tell screens and editors. `scopes` narrows it; see services/changes.js.
+    const changed = async (...scopes) => {
+        await changes.mark(scopes.length ? scopes : ['config']);
+        realtime.boardChanged(null);
+    };
     const insertId = async (sql, ...params) => (await db.run(`${sql} RETURNING id`, ...params)).rows[0].id;
     const nextSort = async (table) => (await db.get(`SELECT COALESCE(MAX(sort), -1) + 1 AS s FROM ${table}`)).s;
 
@@ -27,7 +32,11 @@ module.exports = function adminRoutes(ctx) {
         res.json({
             me: { name: req.principal.name, provider: req.principal.provider, permissions: [...req.principal.permissions] },
             permissions: PERMISSIONS,
-            oidc: { enabled: oidc.enabled, providerName: config.oidc.providerName, roleClaim: config.oidc.roleClaim },
+            oidc: {
+                enabled: oidc.enabled, providerName: config.oidc.providerName, displayName: config.oidc.displayName,
+                roleClaim: config.oidc.roleClaim, requiredRole: config.oidc.requiredRole, defaultRole: config.oidc.defaultRole,
+                adminRole: config.oidc.adminRole,
+            },
             baseUrl: baseUrl(req),
             publicUrlSet: Boolean(config.publicUrl),
             driverCommands: drivers.COMMANDS,
@@ -64,7 +73,7 @@ module.exports = function adminRoutes(ctx) {
         if (!name) throw bad('Name is required');
         const id = await insertId('INSERT INTO sections (name, sort) VALUES (?, ?)', name, await nextSort('sections'));
         await audit.log(req, 'section.create', `section:${id}`, { name });
-        changed();
+        await changed();
         res.json({ id });
     });
     r.patch('/sections/:id', perm('units.manage'), async (req, res) => {
@@ -72,13 +81,13 @@ module.exports = function adminRoutes(ctx) {
         if (!name) throw bad('Name is required');
         await db.run('UPDATE sections SET name = ? WHERE id = ?', name, idOf(req));
         await audit.log(req, 'section.update', `section:${req.params.id}`, { name });
-        changed();
+        await changed();
         res.json({ ok: true });
     });
     r.delete('/sections/:id', perm('units.manage'), async (req, res) => {
         await db.run('DELETE FROM sections WHERE id = ?', idOf(req));
         await audit.log(req, 'section.delete', `section:${req.params.id}`);
-        changed();
+        await changed();
         res.json({ ok: true });
     });
     const reorder = (table) => async (req, res) => {
@@ -86,7 +95,7 @@ module.exports = function adminRoutes(ctx) {
         await db.tx(async () => {
             for (const [i, id] of ids.entries()) await db.run(`UPDATE ${table} SET sort = ? WHERE id = ?`, i, id);
         });
-        changed();
+        await changed();
         res.json({ ok: true });
     };
     r.post('/sections/reorder', perm('units.manage'), reorder('sections'));
@@ -179,7 +188,7 @@ module.exports = function adminRoutes(ctx) {
             }
         });
         await audit.log(req, 'unit.templates', `unit:${unitId}`, { shifts: list.length });
-        changed();
+        await changed();
         res.json({ ok: true });
     });
 
@@ -199,7 +208,7 @@ module.exports = function adminRoutes(ctx) {
         });
         await audit.log(req, 'unit.create', `unit:${id}`, { name: u.name, feed: Boolean(u.feed_url) });
         if (u.feed_url) await feeds.refresh();
-        changed();
+        await changed();
         res.json({ id });
     });
     r.patch('/units/:id', perm('units.manage'), async (req, res) => {
@@ -211,7 +220,7 @@ module.exports = function adminRoutes(ctx) {
                       feed_api_key = ?, feed_groups = ?, active = ? WHERE id = ?`, ...unitParams(u), id);
         await audit.log(req, 'unit.update', `unit:${id}`, { name: u.name, dayStart: u.day_start, feed: Boolean(u.feed_url) });
         if (u.feed_url || existing.feed_url) await feeds.refresh();
-        changed();
+        await changed();
         res.json({ ok: true });
     });
     r.delete('/units/:id', perm('units.manage'), async (req, res) => {
@@ -219,7 +228,7 @@ module.exports = function adminRoutes(ctx) {
         const u = await db.get('SELECT name FROM units WHERE id = ?', id);
         await db.run('DELETE FROM units WHERE id = ?', id);
         await audit.log(req, 'unit.delete', `unit:${id}`, u);
-        changed();
+        await changed();
         res.json({ ok: true });
     });
     r.post('/units/reorder', perm('units.manage'), reorder('units'));
@@ -250,7 +259,7 @@ module.exports = function adminRoutes(ctx) {
             req.body.active !== undefined ? Boolean(req.body.active) : v.active,
             id);
         await audit.log(req, 'vehicle.update', `vehicle:${id}`, { number });
-        changed();
+        await changed();
         res.json({ ok: true });
     });
     r.delete('/vehicles/:id', perm('vehicles.manage'), async (req, res) => {
@@ -258,7 +267,7 @@ module.exports = function adminRoutes(ctx) {
         const v = await db.get('SELECT number FROM vehicles WHERE id = ?', id);
         await db.run('DELETE FROM vehicles WHERE id = ?', id);
         await audit.log(req, 'vehicle.delete', `vehicle:${id}`, v);
-        changed();
+        await changed();
         res.json({ ok: true });
     });
 
@@ -294,7 +303,7 @@ module.exports = function adminRoutes(ctx) {
             await db.run('UPDATE day_slots SET person = ? WHERE lower(person) = lower(?) AND date >= ?', name, person.name, ctx.today());
         });
         await audit.log(req, 'person.update', `person:${id}`, { from: person.name, to: name });
-        changed();
+        await changed();
         res.json({ ok: true });
     });
     r.delete('/people/:id', perm('people.manage'), async (req, res) => {
@@ -318,13 +327,13 @@ module.exports = function adminRoutes(ctx) {
         if (!name) throw bad('Name is required');
         await db.run('UPDATE locations SET name = ?, address = ? WHERE id = ?', name, str(req.body.address, 200), idOf(req));
         await audit.log(req, 'location.update', `location:${req.params.id}`, { name });
-        changed();
+        await changed();
         res.json({ ok: true });
     });
     r.delete('/locations/:id', perm('locations.manage'), async (req, res) => {
         await db.run('DELETE FROM locations WHERE id = ?', idOf(req));
         await audit.log(req, 'location.delete', `location:${req.params.id}`);
-        changed();
+        await changed();
         res.json({ ok: true });
     });
 
@@ -351,21 +360,23 @@ module.exports = function adminRoutes(ctx) {
         const id = await insertId('INSERT INTO announcements (body, start_date, end_date, location_id, sort) VALUES (?, ?, ?, ?, ?)',
             a.text, a.start, a.end, a.locationId, await nextSort('announcements'));
         await audit.log(req, 'announcement.create', `announcement:${id}`, a);
-        changed();
+        await changed(changes.noteScope(a.locationId));
         res.json({ id });
     });
     r.patch('/announcements/:id', perm('announcements.manage'), async (req, res) => {
         const a = announcementInput(req.body);
+        const before = await db.get('SELECT location_id FROM announcements WHERE id = ?', idOf(req));
         await db.run('UPDATE announcements SET body = ?, start_date = ?, end_date = ?, location_id = ? WHERE id = ?',
             a.text, a.start, a.end, a.locationId, idOf(req));
         await audit.log(req, 'announcement.update', `announcement:${req.params.id}`, a);
-        changed();
+        await changed(changes.noteScope(a.locationId), before && changes.noteScope(before.location_id));
         res.json({ ok: true });
     });
     r.delete('/announcements/:id', perm('announcements.manage'), async (req, res) => {
+        const before = await db.get('SELECT location_id FROM announcements WHERE id = ?', idOf(req));
         await db.run('DELETE FROM announcements WHERE id = ?', idOf(req));
         await audit.log(req, 'announcement.delete', `announcement:${req.params.id}`);
-        changed();
+        await changed(changes.noteScope(before && before.location_id));
         res.json({ ok: true });
     });
 
@@ -388,7 +399,7 @@ module.exports = function adminRoutes(ctx) {
         const logo = await logos.remove(idOf(req));
         if (!logo) throw bad('Logo not found', 404);
         await audit.log(req, 'logo.delete', `logo:${logo.id}`, { name: logo.name });
-        changed();
+        await changed();
         res.json({ ok: true });
     });
 
@@ -426,6 +437,7 @@ module.exports = function adminRoutes(ctx) {
         const s = await screens.update(idOf(req), req.body || {});
         if (!s) throw bad('Screen not found', 404);
         await audit.log(req, 'screen.update', `screen:${s.id}`, { name: s.name });
+        await changes.mark(`screen:${s.id}`);
         if (s.active) realtime.screenChanged(s.id);
         else realtime.screenRevoked(s.id);
         res.json(await screenOut(req, s.id));
@@ -606,7 +618,8 @@ module.exports = function adminRoutes(ctx) {
         if (Object.keys(diff).length) {
             await audit.log(req, 'settings.update', null, diff);
             if ('weather_lat' in diff || 'weather_lon' in diff) weather.reload();
-            changed();
+            if ('qr_editing' in diff) realtime.qrChanged();
+            await changed();
         }
         res.json(settings.public());
     });

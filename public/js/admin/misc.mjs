@@ -104,10 +104,10 @@ export function NotesPage() {
             <button class="primary" onClick=${() => setModal({})}>Add note</button>
         <//>
         ${list.length ? html`
-            <div class="table-wrap"><table class="list">
+            <div class="table-wrap"><table class="list stack">
                 <thead><tr><th>Note</th><th>Where</th><th>Shown</th><th></th></tr></thead>
                 <tbody>${list.map((a) => html`
-                    <tr key=${a.id}><td>${a.body}${a.qr_author && html`<div class="hint" style="margin:0">Added from a phone by ${a.qr_author}</div>`}</td>
+                    <tr key=${a.id}><td class="main">${a.body}${a.qr_author && html`<div class="hint" style="margin:0">Added from a phone by ${a.qr_author}</div>`}</td>
                         <td>${a.location_id ? html`<span class="pill bls">${a.location_name}</span>` : html`<span class="pill">Agency-wide</span>`}</td>
                         <td style="white-space:nowrap">${range(a)}</td>
                         <td class="actions">
@@ -243,18 +243,24 @@ export function SettingsPage() {
             <${Field} label="Board day starts at" hint="24-hour time. Before this time a unit still shows yesterday's crew, so overnight crews stay visible until their relief arrives. A unit can have its own start time (Units page), and a shift that runs past the start stays until it ends.">
                 <${TimeInput} value=${f.board_rollover} onChange=${(v) => setF({ ...f, board_rollover: v })} />
             <//>
-            <${Field} label="Days ahead QR editors can edit" hint="0 means today only; 7 means today and the next seven days. Signed-in users with the right permission can edit any date.">
+            <${Field} label="Days ahead people can edit" hint="0 means today only; 7 means today and the next seven days. Signed-in users with the permission for it can edit any date.">
                 <input type="number" min="0" max="14" value=${f.qr_edit_days_ahead} onInput=${set('qr_edit_days_ahead')} required />
             <//>
-            <${Check} label="QR editors can add a unit for a day" checked=${f.qr_add_units === '1'}
-                onChange=${(v) => setF({ ...f, qr_add_units: v ? '1' : '0' })} />
-            <p class="hint" style="margin:-0.2rem 0 0.9rem">Lets people who scan a screen's code put a hidden unit, or a one-off unit they name,
-                on the board for one day. Signed-in users need the permission for it (Access page).</p>
-            <${Check} label="QR editors can add notes" checked=${f.qr_add_notes === '1'}
-                onChange=${(v) => setF({ ...f, qr_add_notes: v ? '1' : '0' })} />
-            <p class="hint" style="margin:-0.2rem 0 0.9rem">Lets people who scan a screen's code add a note to the notes panel, for that
-                screen's station or for every screen, for up to a month. They can remove notes added this way, but not notes written
-                on the Notes page.</p>
+            <${Check} label="Anyone can edit by scanning a screen's QR code, without signing in" checked=${f.qr_editing === '1'}
+                onChange=${(v) => setF({ ...f, qr_editing: v ? '1' : '0' })} />
+            <p class="hint" style="margin:-0.2rem 0 0.9rem">On: screens show a QR code, and whoever scans it can edit that screen's units for an
+                hour after giving their name. Off: screens show no code, and editing needs a sign-in. Turning it off ends the edit
+                sessions that came from a scan.</p>
+            ${f.qr_editing === '1' && html`
+                <${Check} label="QR editors can add a unit for a day" checked=${f.qr_add_units === '1'}
+                    onChange=${(v) => setF({ ...f, qr_add_units: v ? '1' : '0' })} />
+                <p class="hint" style="margin:-0.2rem 0 0.9rem">Lets people who scan a screen's code put a hidden unit, or a one-off unit they name,
+                    on the board for one day. Signed-in users need the permission for it (Access page).</p>
+                <${Check} label="QR editors can add notes" checked=${f.qr_add_notes === '1'}
+                    onChange=${(v) => setF({ ...f, qr_add_notes: v ? '1' : '0' })} />
+                <p class="hint" style="margin:-0.2rem 0 0.9rem">Lets people who scan a screen's code add a note to the notes panel, for that
+                    screen's station or for every screen, for up to a month. They can remove notes added this way, but not notes written
+                    on the Notes page.</p>`}
             <${Field} label="Title of the notes panel"><input value=${f.announcements_title} onInput=${set('announcements_title')} required maxlength="40" /><//>
             <div class="row">
                 <div class="grow"><${Field} label="Weather latitude"><input value=${f.weather_lat} onInput=${set('weather_lat')} inputmode="decimal" /><//></div>

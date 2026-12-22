@@ -7,7 +7,7 @@ const QRCode = require('qrcode');
 //   screen:<id>    the sockets of one screen
 //   screens        users allowed to see screen status
 //   drivers        users allowed to see driver health
-module.exports = function realtime(io, { screens, sessions, auth, qr, baseUrlFrom, buildId }) {
+module.exports = function realtime(io, { screens, sessions, auth, qr, qrEditing, baseUrlFrom, buildId }) {
     const connected = new Map(); // screenId -> Set<socketId>
 
     async function qrPayload(screen, base) {
@@ -20,7 +20,7 @@ module.exports = function realtime(io, { screens, sessions, auth, qr, baseUrlFro
     async function sendQr(socket) {
         const screen = await screens.get(socket.data.screenId);
         if (!screen || !screen.active) return;
-        if (!screen.show_qr) return socket.emit('qr', null);
+        if (!screen.show_qr || !qrEditing()) return socket.emit('qr', null);
         socket.emit('qr', await qrPayload(screen, socket.data.base));
     }
 
@@ -85,17 +85,22 @@ module.exports = function realtime(io, { screens, sessions, auth, qr, baseUrlFro
         socket.on('time', (cb) => typeof cb === 'function' && cb(Date.now()));
     });
 
+    // Sends these screens their code again (or takes it away, if it is not to be shown).
+    function resendQr(ids) {
+        for (const id of ids) {
+            for (const sid of connected.get(id) || []) {
+                const s = io.sockets.sockets.get(sid);
+                if (s) sendQr(s).catch((e) => console.error('[qr]', e));
+            }
+        }
+    }
+
     // Rotate QR codes on every period boundary.
     let qrTimer = null;
     function scheduleQr() {
         const wait = qr.period - (Date.now() % qr.period) + 50;
         qrTimer = setTimeout(() => {
-            for (const set of connected.values()) {
-                for (const sid of set) {
-                    const s = io.sockets.sockets.get(sid);
-                    if (s) sendQr(s).catch((e) => console.error('[qr]', e));
-                }
-            }
+            resendQr([...connected.keys()]);
             scheduleQr();
         }, wait);
         qrTimer.unref();
@@ -106,11 +111,10 @@ module.exports = function realtime(io, { screens, sessions, auth, qr, baseUrlFro
         boardChanged: (date = null) => io.to('board').emit('board:changed', { date }),
         screenChanged(id) {
             io.to(`screen:${id}`).emit('board:changed', { date: null });
-            for (const sid of connected.get(id) || []) {
-                const s = io.sockets.sockets.get(sid);
-                if (s) sendQr(s).catch((e) => console.error('[qr]', e));
-            }
+            resendQr([id]);
         },
+        // QR editing was turned on or off: every screen shows or drops its code.
+        qrChanged: () => resendQr([...connected.keys()]),
         screenReload: (id) => io.to(`screen:${id}`).emit('reload'),
         screenRevoked(id) {
             io.to(`screen:${id}`).emit('revoked');

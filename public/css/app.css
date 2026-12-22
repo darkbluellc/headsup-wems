@@ -26,7 +26,7 @@ button, .btn {
 }
 button:hover { border-color: #b8bec8; }
 button:disabled { opacity: 0.5; cursor: default; }
-button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+button.primary, .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
 button.danger { color: var(--danger); border-color: #e3b6b3; }
 button.link { border: 0; background: none; color: var(--accent); padding: 0.2rem 0.3rem; min-height: 0; }
 button.small { padding: 0.25rem 0.55rem; min-height: 32px; font-size: 0.875rem; }

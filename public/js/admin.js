@@ -47,8 +47,8 @@ function App() {
     const tabs = TABS.filter((t) => t.perms.some((p) => meta.me.permissions.includes(p)));
     const current = tabs.find((t) => t.id === tab) || tabs[0];
     const logout = async () => {
-        await api('POST', '/auth/logout');
-        location.href = '/login';
+        const out = await api('POST', '/auth/logout');
+        location.href = out.redirect || '/login';
     };
     const pages = {
         board: () => html`<${BoardEditor} session=${session} socket=${socket} onAuthLost=${() => { location.href = '/login'; }} />`,

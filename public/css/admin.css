@@ -67,8 +67,20 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
 .kv dd { margin: 0; overflow-wrap: anywhere; }
 
 @media (max-width: 760px) {
-  .admin { grid-template-columns: 1fr; }
+  /* The sections sit in a strip above the page; the strip keeps its own height. */
+  .admin { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
   .admin nav { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); }
   .admin nav button { width: auto; white-space: nowrap; }
   .shift-row .times { grid-template-columns: 1fr 1fr; }
+}
+
+/* A list that people use from a phone (notes): each row becomes a card. */
+@media (max-width: 620px) {
+  table.list.stack { border: 0; background: none; border-radius: 0; overflow: visible; }
+  table.list.stack, table.list.stack tbody { display: block; }
+  table.list.stack thead { display: none; }
+  table.list.stack tr { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.6rem; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 0.7rem 0.8rem; margin-bottom: 0.6rem; }
+  table.list.stack td { padding: 0; border: 0; }
+  table.list.stack td.main { flex-basis: 100%; font-size: 1.02rem; overflow-wrap: anywhere; }
+  table.list.stack td.actions { margin-left: auto; }
 }

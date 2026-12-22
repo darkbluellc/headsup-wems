@@ -31,13 +31,18 @@ export function AccessPage({ meta }) {
                 <tr key=${u.id} class=${u.active ? '' : 'inactive'}>
                     <td><b>${u.displayName || u.username}</b>${u.email ? html` <span class="muted">${u.email}</span>` : ''}</td>
                     <td>${u.provider === 'local' ? 'Admin password' : u.provider}</td>
-                    <td>${u.roles.map((x) => html`<span class="pill" key=${`${x.roleId}${x.source}`} title=${x.source === 'mapping' ? 'From the identity provider' : 'Assigned here'}>${roleName(x.roleId)}</span> `)}</td>
+                    <td>${u.roles.map((x) => html`<span class="pill" key=${`${x.roleId}${x.source}`} title=${x.source === 'mapping' ? 'Given at sign-in' : 'Assigned here'}>${roleName(x.roleId)}</span> `)}</td>
                     <td>${when(u.lastLoginAt)}</td>
                     <td class="actions">${u.provider !== 'local' && html`<button class="small" onClick=${() => setModal({ type: 'user', user: u })}>Edit</button>`}</td>
                 </tr>`)}</tbody>
         </table></div>
-        <p class="hint">${meta.oidc.enabled ? '' : 'Today the only sign-in is the admin password, which signs in as Administrator. '}
-            Once Keycloak sign-in is turned on, each person appears here after their first sign-in and gets roles from the mappings below, plus any you assign by hand.</p>
+        <p class="hint">${meta.oidc.enabled
+            ? html`People appear here the first time they sign in with ${meta.oidc.displayName}.
+                ${meta.oidc.requiredRole ? html` They need the <span class="mono">${meta.oidc.requiredRole}</span> role there to get in.` : ''}
+                ${meta.oidc.defaultRole ? html` Everyone who gets in has the <b>${meta.oidc.defaultRole}</b> role here.` : ''}
+                ${meta.oidc.adminRole ? html` Holders of <span class="mono">${meta.oidc.adminRole}</span> are Administrators.` : ''}
+                ${' '}Use Edit to give a person more roles, or to stop them signing in.`
+            : 'Today the only sign-in is the admin password, which signs in as Administrator. Once Keycloak sign-in is turned on (the OIDC settings on the server), each person appears here after their first sign-in.'}</p>
 
         <h3 class="sub">Keycloak role mappings</h3>
         <p class="hint" style="margin-bottom:0.6rem">Maps a value in the token's <span class="mono">${meta.oidc.roleClaim}</span> claim (a Keycloak role or group) to a role here. Applied at every sign-in.</p>
@@ -96,7 +101,7 @@ function UserModal({ user, roles, close, done }) {
                 <div class="field">
                     <label>Roles assigned here</label>
                     <div class="perm-list">
-                        ${roles.map((r) => html`<${Check} key=${r.id} label=${`${r.name}${mapped.includes(r.id) ? ' (also from the identity provider)' : ''}`}
+                        ${roles.map((r) => html`<${Check} key=${r.id} label=${`${r.name}${mapped.includes(r.id) ? ' (already given at sign-in)' : ''}`}
                             checked=${f.roleIds.includes(r.id)} onChange=${() => toggle(r.id)} />`)}
                     </div>
                 </div>

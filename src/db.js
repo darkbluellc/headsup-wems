@@ -300,12 +300,26 @@ const MIGRATIONS = [
     `
     ALTER TABLE announcements ADD COLUMN qr_author TEXT;
     `,
+    // change_marks: when things people change here were last changed (services/changes.js),
+    // for the "Updated" time on screens. qr_editing: whether scanning a screen's code lets
+    // anyone edit without signing in. It used to be always on, so a database that is
+    // already in use keeps it on; a new one starts with it off.
+    `
+    CREATE TABLE change_marks (
+        scope      TEXT PRIMARY KEY,
+        changed_at BIGINT NOT NULL      -- milliseconds
+    );
+    INSERT INTO settings (key, value)
+        SELECT 'qr_editing', '1' WHERE EXISTS (SELECT 1 FROM settings WHERE key = 'org_name')
+        ON CONFLICT (key) DO NOTHING;
+    `,
 ];
 
 const DEFAULT_SETTINGS = {
     org_name: 'Worcester EMS',
     board_rollover: '06:00',
     qr_edit_days_ahead: '7',
+    qr_editing: '0', // an installation that was already in use has '1' from its migration
     announcements_title: 'Notes',
     weather_lat: '42.2626',
     weather_lon: '-71.8023',
@@ -318,6 +332,11 @@ const BUILTIN_ROLES = [
         name: 'Scheduler',
         description: 'Edits the board for any date and manages notes and the crew roster.',
         permissions: ['board.edit', 'board.edit_any_date', 'board.reset', 'board.add_units', 'announcements.manage', 'people.manage', 'audit.view'],
+    },
+    {
+        name: 'Editor',
+        description: 'Edits crew on the board for today and the days ahead, and manages the notes on screens.',
+        permissions: ['board.edit', 'announcements.manage'],
     },
     {
         name: 'IT',

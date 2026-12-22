@@ -23,6 +23,8 @@ module.exports = function authMiddleware({ sessions, users, screens, settings })
             };
         }
         if (session.kind === 'qr') {
+            // QR editing turned off ends the sessions that came from a scan.
+            if (settings.get('qr_editing') !== '1') return null;
             const screen = await screens.get(session.screen_id);
             if (!screen || !screen.active) return null;
             return {

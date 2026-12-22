@@ -252,3 +252,38 @@ test('a Pi refuses to update over plain HTTP or when updates are turned off', { 
     assert.match(ask({ HEADSUP_SCREEN_URL: 'https://board.example.org/s/abc', HEADSUP_ALLOW_UPDATE: 'no' }), /turned off/);
     assert.match(ask({ HEADSUP_SCREEN_URL: 'https://board.example.org/s/abc' }), /helper is not installed/);
 });
+
+test('the driver reads a display\'s make, model and size, and reports its own uptime', { skip }, () => {
+    // A made-up display: maker code SAM, 121 x 68 cm, 3840x2160, named "QN55 TEST".
+    const out = spawnSync('python3', ['-c', [
+        'import sys, json, time', `sys.path.insert(0, ${JSON.stringify(DRIVER_DIR)})`, 'import headsup_driver as d',
+        'e = bytearray(128)',
+        'e[0:8] = d.EDID_HEADER',
+        'w = 0',
+        'for ch in "SAM": w = (w << 5) | (ord(ch) - 64)',
+        'e[8], e[9], e[10], e[11], e[17], e[21], e[22] = w >> 8, w & 255, 0x34, 0x12, 33, 121, 68',
+        't = bytearray(18)',
+        't[0], t[1], t[2], t[4], t[5], t[7] = 1, 1, 3840 & 255, (3840 >> 8) << 4, 2160 & 255, (2160 >> 8) << 4',
+        'e[54:72] = t',
+        'n = bytearray(18)',
+        'n[3] = 0xFC',
+        'n[5:18] = b"QN55 TEST\\n   "',
+        'e[72:90] = n',
+        'full = d.parse_edid(bytes(e))',
+        'e[21] = e[22] = 0',
+        'nosize = d.parse_edid(bytes(e))',
+        'd.AGENT_STARTED = (time.monotonic() - 90, "2026-12-21T12:00:00Z")',
+        'print(json.dumps({"full": full, "nosize": nosize, "junk": d.parse_edid(b"not a display"), "driver": d.collect_telemetry().get("driver")}))',
+    ].join('\n')], { env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' }, encoding: 'utf8' });
+    assert.equal(out.status, 0, out.stderr);
+    const got = JSON.parse(out.stdout);
+    assert.deepEqual(got.full, {
+        makerId: 'SAM', maker: 'Samsung', model: 'QN55 TEST', productCode: '1234', serial: null, year: 2023,
+        widthCm: 121, heightCm: 68, diagonalIn: 55, native: '3840x2160',
+    });
+    assert.equal(got.nosize.diagonalIn, null, 'a display that gives no size is reported without one');
+    assert.equal(got.nosize.model, 'QN55 TEST');
+    assert.equal(got.junk, null);
+    assert.ok(got.driver.uptimeSec >= 90 && got.driver.uptimeSec < 100);
+    assert.equal(got.driver.startedAt, '2026-12-21T12:00:00Z');
+});

@@ -4,9 +4,16 @@
 // Refreshed every 10 minutes; screens get the cached copy. Stale data is kept on errors.
 const REFRESH_MS = 10 * 60 * 1000;
 
-module.exports = function weatherService(settings, { userAgent, onChange }) {
+module.exports = function weatherService(settings, { userAgent, onChange, onHealth }) {
     let state = { key: null, data: null, fetchedAt: 0, points: null };
     let inflight = null;
+    // Whether the last try to get the weather worked; screens show a mark when it did not.
+    let failing = false;
+    const setFailing = (v) => {
+        if (failing === v) return;
+        failing = v;
+        if (onHealth) onHealth(!v);
+    };
 
     async function get(url) {
         const res = await fetch(url, {
@@ -22,6 +29,7 @@ module.exports = function weatherService(settings, { userAgent, onChange }) {
         const lon = settings.get('weather_lon');
         if (!lat || !lon) {
             state = { key: null, data: null, fetchedAt: Date.now(), points: null };
+            setFailing(false);
             return null;
         }
         const key = `${Number(lat).toFixed(4)},${Number(lon).toFixed(4)}`;
@@ -60,6 +68,7 @@ module.exports = function weatherService(settings, { userAgent, onChange }) {
         const changed = JSON.stringify({ ...data, updatedAt: 0 }) !== JSON.stringify({ ...(state.data || {}), updatedAt: 0 });
         state.data = data;
         state.fetchedAt = Date.now();
+        setFailing(false);
         if (changed && onChange) onChange(data);
         return data;
     }
@@ -70,6 +79,7 @@ module.exports = function weatherService(settings, { userAgent, onChange }) {
             .catch((err) => {
                 state.fetchedAt = Date.now(); // wait a full period before retrying
                 console.warn('[weather]', err.message);
+                setFailing(true);
             })
             .finally(() => { inflight = null; });
         return inflight;
@@ -78,6 +88,7 @@ module.exports = function weatherService(settings, { userAgent, onChange }) {
     let timer = null;
     return {
         current: () => state.data,
+        ok: () => !failing,
         start() {
             tick();
             timer = setInterval(() => { if (Date.now() - state.fetchedAt >= REFRESH_MS) tick(); }, 30000);

@@ -16,6 +16,9 @@ const EDITABLE = {
     weather_lon: (v) => (v === '' || (Number(v) >= -180 && Number(v) <= 180) ? String(v).trim() : null),
     // The agency-wide logo ('' = none). The id is checked by the route that sets it.
     logo_id: (v) => (v === '' || /^\d+$/.test(String(v)) ? String(v) : null),
+    // Whether scanning the code on a screen lets anyone edit without signing in. Off: the
+    // code is not shown and editing needs a sign-in.
+    qr_editing: (v) => (v === '1' || v === 1 || v === true || v === 'true' ? '1' : '0'),
     // Whether QR editors may put a hidden or one-off unit on the board for a day.
     qr_add_units: (v) => (v === '1' || v === 1 || v === true || v === 'true' ? '1' : '0'),
     // Whether QR editors may add notes to the screens' notes panel.

@@ -147,12 +147,16 @@ confirmed; `journalctl -t headsup-update` shows what the helper did.
 Each heartbeat (`POST {server}/api/driver/heartbeat`, `Authorization: Bearer <token>`)
 contains the driver ID, version, suggested name/location, results of previous commands, and:
 
-- **System** – hostname, Pi model and serial, OS, kernel, architecture, uptime, boot time
+- **System** – hostname, Pi model and serial, OS, kernel, architecture, uptime, boot time,
+  and how long the driver program itself has been running
 - **Network** – IP addresses with interface and MAC, default gateway, Wi-Fi SSID, signal
   (dBm), quality (%), bitrate and frequency, round-trip latency of the previous heartbeat
 - **Health** – CPU temperature, load averages, core count, memory, root disk space,
   under-voltage/throttling flags (`vcgencmd get_throttled`)
-- **Display** – HDMI connectors, connected status and supported modes
+- **Display** – HDMI connectors, connected status and supported modes, and what the
+  connected TV says about itself (its EDID): maker, model name, size in cm and inches,
+  native resolution and year. Some TVs report a nominal size or none, and a TV behind
+  an HDMI switch or extender may report the switch instead
 - **Kiosk** – whether the browser is running, its pid, browser, X11/Wayland, start time and
   restart count
 - **Time** – NTP sync status, time zone, local time
@@ -171,8 +175,10 @@ Nothing else is collected: no browsing data, and screenshots only on an admin's 
 - **"screen token rejected (HTTP 401)" in the agent log** – the screen's token was rotated
   or the screen deleted. Copy the current URL from the admin UI and re-run the installer
   with `--url`.
-- **Browser shows "This site can't be reached"** – the kiosk waits up to 90 s for the server
-  at boot and the agent reloads the browser once heartbeats succeed again. To force it,
+- **Browser shows "This site can't be reached"** – only on a Pi that has never shown the
+  board (after that the page is kept on the Pi and comes up without the server). The kiosk
+  waits up to 30 s for the server at boot and the agent reloads the browser once
+  heartbeats succeed again. To force it,
   send *Reload* from the admin UI or run `pkill -USR1 -f 'headsup_driver.py kiosk'`.
 - **Screen goes blank after a while** – re-run the installer (it runs
   `raspi-config nonint do_blanking 1`); on Wayland the kiosk also stops `swayidle`. If the

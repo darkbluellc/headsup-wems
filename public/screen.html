@@ -14,7 +14,30 @@
 <body>
   <header id="header">
     <div class="brand"><img id="logo" alt="" hidden><span id="org"></span><span id="location"></span></div>
-    <div class="datetime"><b id="date"></b><span id="time"></span></div>
+    <div class="right">
+      <!-- Shown only while something is wrong. Three different things: data from outside
+           (weather, schedule feed), this server, and the internet connection itself. -->
+      <div id="sync">
+        <span id="updated" hidden></span>
+        <svg id="warn-external" class="warn" viewBox="0 0 24 24" role="img" hidden>
+          <title>Outside data could not be fetched</title>
+          <path d="M7 18.5a4.2 4.2 0 0 1-.6-8.36A6 6 0 0 1 18 9.6a4.45 4.45 0 0 1 .6 8.9H7z"/>
+          <path class="cut" d="M4 3.5l16.5 17"/><path d="M4 3.5l16.5 17"/>
+        </svg>
+        <svg id="warn-server" class="warn" viewBox="0 0 24 24" role="img" hidden>
+          <title>The crew board server cannot be reached</title>
+          <rect x="3.5" y="4" width="17" height="6.5" rx="1.6"/><rect x="3.5" y="13.5" width="17" height="6.5" rx="1.6"/>
+          <path d="M7 7.25h.01M7 16.75h.01"/>
+          <path class="cut" d="M4 3.5l16.5 17"/><path d="M4 3.5l16.5 17"/>
+        </svg>
+        <svg id="warn-internet" class="warn" viewBox="0 0 24 24" role="img" hidden>
+          <title>No internet connection</title>
+          <circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.6 2.4 3.9 5.2 3.9 8.5s-1.3 6.1-3.9 8.5c-2.6-2.4-3.9-5.2-3.9-8.5S9.400 5.900 12 3.500z"/>
+          <path class="cut" d="M4 3.5l16.5 17"/><path d="M4 3.5l16.5 17"/>
+        </svg>
+      </div>
+      <div class="datetime"><b id="date"></b><span id="time"></span></div>
+    </div>
   </header>
   <main id="display"></main>
   <footer id="footer">
@@ -22,7 +45,6 @@
     <section id="weather" hidden><h1>Weather</h1><div id="weather-body"></div></section>
     <aside id="qr" hidden><div id="qr-code"></div><span>Scan to edit</span></aside>
   </footer>
-  <div id="status" hidden></div>
   <script src="/socket.io/socket.io.js"></script>
   <script type="module" src="/static/js/screen.js"></script>
 </body>
