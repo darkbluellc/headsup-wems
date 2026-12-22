@@ -85,9 +85,8 @@ drive the TVs and report their health back.
   times, OPEN and DOWN are never touched. Screens are sent the day's schedule ahead of
   time, so they start and stop by themselves even if they are offline. Add `?fools=date`,
   `?fools=tilt` or `?fools=font` (or use Preview in Settings) to a screen's address to see
-  one any day. The comic lettering uses the Comic Neue font when the
-  `@fontsource/comic-neue` package is installed on the server; without it a screen uses a
-  comic font of its own if it has one, and otherwise looks as usual for that half hour.
+  one any day. The comic lettering is the Comic Neue font, served by this server like
+  the board's usual font, so the screens need nothing installed.
 - **Saved names**: every name put on the board is remembered. Typing in the Name box
   drops down the saved names that match (last or first name), so it stays usable with
   hundreds of names. Admins can add, fix and remove names.
