@@ -4,6 +4,8 @@ import { fmtRange, groupSlots } from './common.mjs';
 const token = location.pathname.split('/').filter(Boolean).pop();
 // ?holiday=<key> on the address shows that holiday's colors now, to try one out.
 const previewHoliday = new URLSearchParams(location.search).get('holiday');
+// ?fools=date|tilt|font shows one of the April Fools' Day gags now.
+const previewFools = new URLSearchParams(location.search).get('fools');
 const CACHE_KEY = `headsup:screen:${token.slice(0, 8)}`;
 const $ = (id) => document.getElementById(id);
 
@@ -182,11 +184,55 @@ function applyHoliday(isDark) {
     else delete document.body.dataset.holiday;
 }
 
+// ---------- April Fools' Day ----------
+// The server sends the day's schedule ahead of time (a gag for each half hour of April 1);
+// the screen follows it by its own clock, so it stops at midnight connected or not. Only
+// ever one gag at a time, and none of them changes what the board says.
+const FOOLS = ['date', 'tilt', 'font'];
+let foolsNow = null;
+function currentGag() {
+    const a = data && data.screen.aprilFools;
+    if (!a) return null;
+    if (FOOLS.includes(a.preview)) return a.preview;
+    const t = now().getTime();
+    const slot = (a.slots || []).find((s) => t >= s.from && t < s.to);
+    return slot && FOOLS.includes(slot.gag) ? slot.gag : null;
+}
+// Fetches the comic lettering ahead of the moment it is needed, so the switch is clean
+// and the font is on hand if the connection is not.
+let foolsFont = null;
+function loadFoolsFont() {
+    const a = data && data.screen.aprilFools;
+    if (foolsFont || !a || !(a.fontCss || []).length || !(a.preview === 'font' || (a.slots || []).length)) return foolsFont || Promise.resolve();
+    for (const href of a.fontCss) {
+        const link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = href;
+        document.head.append(link);
+    }
+    foolsFont = new Promise((resolve) => setTimeout(resolve, 300))
+        .then(() => Promise.all(['400', '700'].map((w) => document.fonts.load(`${w} 1em "Comic Neue"`))))
+        .catch(() => {});
+    return foolsFont;
+}
+function applyFools() {
+    const gag = currentGag();
+    loadFoolsFont();
+    if (gag === foolsNow) return;
+    foolsNow = gag;
+    for (const g of FOOLS) document.body.classList.toggle(`fools-${g}`, gag === g);
+    // Different lettering takes different room: fit the board again, now and once the
+    // font has arrived.
+    fit();
+    loadFoolsFont().then(fit);
+}
+
 let refreshedFor = null;
 let holidayCheckedFor = null;
 function tickClock() {
     const t = now();
     applyTheme();
+    if (data) applyFools();
     // A holiday starts or ends: ask the server what to show now.
     const holidayDue = data && data.screen.holiday && data.screen.holiday.changeAt;
     if (holidayDue && t >= holidayDue && holidayCheckedFor !== holidayDue) {
@@ -203,7 +249,9 @@ function tickClock() {
     }
     updateStatus();
     updateChangedAt();
-    $('date').textContent = t.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+    $('date').textContent = foolsNow === 'date'
+        ? `${t.toLocaleDateString(undefined, { weekday: 'short' })}, Mar 32`
+        : t.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
     $('time').textContent = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
     for (const shift of document.querySelectorAll('.shift')) {
         const from = Number(shift.dataset.from);
@@ -302,7 +350,10 @@ async function load() {
     }
     loading = (async () => {
         try {
-            const query = previewHoliday ? `?holiday=${encodeURIComponent(previewHoliday)}` : '';
+            const ask = new URLSearchParams();
+            if (previewHoliday) ask.set('holiday', previewHoliday);
+            if (previewFools) ask.set('fools', previewFools);
+            const query = ask.size ? `?${ask}` : '';
             const res = await fetch(`/api/screen/${encodeURIComponent(token)}/board${query}`, { cache: 'no-store' });
             // Only the server's own "this link is gone" clears the screen. Any other failure,
             // a proxy's error page included, leaves the last board up.

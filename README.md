@@ -78,6 +78,16 @@ drive the TVs and report their health back.
   holiday's colors by itself: the header, a ribbon under it, a light tint and the panel
   titles. None are on until ticked. Add `?holiday=halloween` (or use Preview in Settings)
   to a screen's address to see one any day.
+- **April Fools' Day**: off until an admin turns it on in Settings. On April 1 each
+  screen then plays one harmless gag at a time, changing to a different one, picked at
+  random, every half hour from midnight to midnight: the header date reads "Mar 32", the
+  whole board hangs one degree crooked, or the board is set in comic lettering. Names,
+  times, OPEN and DOWN are never touched. Screens are sent the day's schedule ahead of
+  time, so they start and stop by themselves even if they are offline. Add `?fools=date`,
+  `?fools=tilt` or `?fools=font` (or use Preview in Settings) to a screen's address to see
+  one any day. The comic lettering uses the Comic Neue font when the
+  `@fontsource/comic-neue` package is installed on the server; without it a screen uses a
+  comic font of its own if it has one, and otherwise looks as usual for that half hour.
 - **Saved names**: every name put on the board is remembered. Typing in the Name box
   drops down the saved names that match (last or first name), so it stays usable with
   hundreds of names. Admins can add, fix and remove names.

@@ -23,6 +23,8 @@ const EDITABLE = {
     qr_add_units: (v) => (v === '1' || v === 1 || v === true || v === 'true' ? '1' : '0'),
     // Whether QR editors may add notes to the screens' notes panel.
     qr_add_notes: (v) => (v === '1' || v === 1 || v === true || v === 'true' ? '1' : '0'),
+    // Whether screens play their April Fools' Day gags on April 1.
+    april_fools: (v) => (v === '1' || v === 1 || v === true || v === 'true' ? '1' : '0'),
     // The holidays whose colors screens take on, as a comma-separated list ('' = none).
     holiday_themes: (v) => cleanKeys(v).join(','),
 };

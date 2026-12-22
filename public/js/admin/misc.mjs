@@ -207,8 +207,14 @@ export function SettingsPage() {
     const [f, setF] = useState(null);
     const [logos, reloadLogos] = useLoad(() => api('GET', '/api/admin/logos'));
     const [holidays, reloadHolidays] = useLoad(() => api('GET', '/api/admin/holidays'));
+    const [fools, reloadFools] = useLoad(() => api('GET', '/api/admin/april-fools'));
     useLoad(async () => setF(await api('GET', '/api/admin/settings')));
-    if (!f || !logos || !holidays) return null;
+    if (!f || !logos || !holidays || !fools) return null;
+    const saveFools = (on) => act(async () => {
+        const saved = await api('PATCH', '/api/admin/settings', { april_fools: on ? '1' : '0' });
+        setF({ ...f, april_fools: saved.april_fools });
+        await reloadFools();
+    }, on ? 'April Fools\' Day is on' : 'April Fools\' Day is off');
     const picked = new Set(f.holiday_themes ? f.holiday_themes.split(',') : []);
     const pickHolidays = (keys) => setF({ ...f, holiday_themes: holidays.map((h) => h.key).filter((k) => keys.has(k)).join(',') });
     const toggleHoliday = (key) => {
@@ -308,6 +314,27 @@ export function SettingsPage() {
                         aria-label=${`Preview ${h.name} colors on a screen`}>Preview</a>`}
                 </label>`)}
             <div class="row end" style="margin-top:1rem"><button class="primary" onClick=${saveHolidays}>Save holiday colors</button></div>
+        </div>
+        <div class="card" style="max-width:560px;margin-top:1rem">
+            <h3 style="font-size:1.05rem">April Fools' Day</h3>
+            <label class="check" style="margin:0.6rem 0">
+                <input type="checkbox" checked=${fools.enabled} onChange=${(e) => saveFools(e.target.checked)} />
+                Play the gags below on every screen on April 1
+                ${fools.onNow && html` <span class="pill ok">On screens now</span>`}
+            </label>
+            <p class="hint" style="margin-bottom:0.7rem">One at a time, each screen changing to a different one, picked at random, every ${fools.minutes} minutes,
+                from midnight to midnight. Names, times, OPEN and DOWN are never touched, and screens stop by themselves at midnight even
+                if they are offline. Next: ${holidayDates(fools.next)}.</p>
+            ${fools.gags.map((g) => html`
+                <div class="holiday-row" style="cursor:default" key=${g.key}>
+                    <span class="grow">
+                        <b>${g.name}</b>
+                        <span class="hint" style="display:block;margin:0">${g.what}${g.key === 'font' && !fools.fontBundled
+                            ? ' The comic font is not installed on this server, so screens use one of their own if they have one.' : ''}</span>
+                    </span>
+                    ${g.previewUrl && html`<a class="small" href=${g.previewUrl} target="_blank" rel="noopener"
+                        aria-label=${`Preview ${g.name} on a screen`}>Preview</a>`}
+                </div>`)}
         </div>`;
 }
 

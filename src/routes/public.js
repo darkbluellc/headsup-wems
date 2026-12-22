@@ -5,7 +5,7 @@ const time = require('../time');
 
 // Routes for screens, QR/board editors and Pi drivers.
 module.exports = function publicRoutes(app, ctx) {
-    const { db, board, screens, drivers, audit, changes, settings, auth, realtime, weather, feeds, logos, sun, holidays, sessions, today, config, qrEditing } = ctx;
+    const { db, board, screens, drivers, audit, changes, settings, auth, realtime, weather, feeds, logos, sun, holidays, aprilFools, sessions, today, config, qrEditing } = ctx;
 
     const screenFromBearer = async (req) => {
         const m = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '');
@@ -43,6 +43,9 @@ module.exports = function publicRoutes(app, ctx) {
                 // Holiday colors, when one an admin ticked is on. ?holiday=<key> on the
                 // screen's address shows any of them, to try one out.
                 holiday: holidays.forScreen(now, typeof req.query.holiday === 'string' ? req.query.holiday : null),
+                // April Fools' Day gags, when an admin has turned them on. ?fools=<gag> on
+                // the screen's address shows one now, to try it out.
+                aprilFools: aprilFools.forScreen(now, s.id, typeof req.query.fools === 'string' ? req.query.fools : null),
                 logoUrl: await logos.forScreen(s),
                 showQr: s.show_qr && qrEditing(),
                 showWeather: s.show_weather,

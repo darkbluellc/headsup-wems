@@ -15,7 +15,7 @@ const idOf = (req) => {
 // Admin API. Every route is gated by a permission, never by "is admin", so roles (and later
 // Keycloak-mapped roles) decide who can do what.
 module.exports = function adminRoutes(ctx) {
-    const { db, auth, audit, changes, realtime, screens, drivers, settings, weather, feeds, logos, baseUrl, config, oidc, holidays } = ctx;
+    const { db, auth, audit, changes, realtime, screens, drivers, settings, weather, feeds, logos, baseUrl, config, oidc, holidays, aprilFools } = ctx;
     const r = express.Router();
     r.use(auth.requireUser);
     const perm = auth.requirePerm;
@@ -610,6 +610,13 @@ module.exports = function adminRoutes(ctx) {
         res.json(holidays.list().map((h) => ({
             ...h, previewUrl: screen ? `/s/${screen.token}?holiday=${h.key}` : null,
         })));
+    });
+
+    // April Fools' Day: whether it is on, the gags, and a link that shows each on a real screen.
+    r.get('/april-fools', perm('settings.manage'), async (req, res) => {
+        const screen = canSeeTokens(req) ? await db.get('SELECT token FROM screens WHERE active ORDER BY id LIMIT 1') : null;
+        const info = aprilFools.describe();
+        res.json({ ...info, gags: info.gags.map((g) => ({ ...g, previewUrl: screen ? `/s/${screen.token}?fools=${g.key}` : null })) });
     });
 
     r.patch('/settings', perm('settings.manage'), async (req, res) => {

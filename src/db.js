@@ -325,6 +325,7 @@ const DEFAULT_SETTINGS = {
     qr_edit_days_ahead: '7',
     qr_editing: '0', // an installation that was already in use has '1' from its migration
     announcements_title: 'Notes',
+    april_fools: '0',
     weather_lat: '42.2626',
     weather_lon: '-71.8023',
     logo_id: '',

@@ -1,5 +1,6 @@
 'use strict';
 
+const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
@@ -17,6 +18,7 @@ const feedService = require('./services/feeds');
 const logoService = require('./services/logos');
 const sunService = require('./services/sun');
 const holidayService = require('./services/holidays');
+const aprilFoolsService = require('./services/aprilfools');
 const weatherService = require('./services/weather');
 const changeService = require('./services/changes');
 const sessionStore = require('./auth/sessions');
@@ -48,6 +50,10 @@ async function createApp(config, { db: givenDb, startBackground = true, fetchImp
     const logos = logoService(db, settings);
     const sun = sunService(settings, config.darkMode);
     const holidays = holidayService(settings);
+    // The comic-book font for April Fools' Day, if its package is installed.
+    const COMIC_FONT = path.join(ROOT, 'node_modules/@fontsource/comic-neue');
+    const comicFont = fs.existsSync(path.join(COMIC_FONT, '400.css'));
+    const aprilFools = aprilFoolsService(settings, { fontCss: comicFont ? ['/vendor/comic-neue/400.css', '/vendor/comic-neue/700.css'] : [] });
     const drivers = driverService(db, { driverFile: path.join(ROOT, 'driver', 'headsup_driver.py') });
     const audit = auditService(db);
     const changes = changeService(db);
@@ -81,7 +87,7 @@ async function createApp(config, { db: givenDb, startBackground = true, fetchImp
     });
 
     const today = () => time.boardDate(new Date(), settings.get('board_rollover'));
-    const ctx = { config, db, settings, board, screens, drivers, audit, changes, sessions, users, auth, qr, qrEditing, realtime, weather, feeds, logos, sun, holidays, today, baseUrl };
+    const ctx = { config, db, settings, board, screens, drivers, audit, changes, sessions, users, auth, qr, qrEditing, realtime, weather, feeds, logos, sun, holidays, aprilFools, today, baseUrl };
     const oidc = oidcLib(config, { fetchImpl });
     ctx.oidc = oidc;
 
@@ -126,6 +132,7 @@ async function createApp(config, { db: givenDb, startBackground = true, fetchImp
         res.type('text/javascript').sendFile(path.join(ROOT, 'node_modules/htm/preact/standalone.module.js'), staticOpts);
     });
     app.use('/vendor/roboto', express.static(path.join(ROOT, 'node_modules/@fontsource/roboto'), staticOpts));
+    if (comicFont) app.use('/vendor/comic-neue', express.static(COMIC_FONT, staticOpts));
     app.use('/driver', express.static(path.join(ROOT, 'driver'), {
         index: false,
         setHeaders: (res, file) => {
