@@ -38,12 +38,12 @@ test('standard shifts depend on the day of the week', async (t) => {
     assert.deepEqual(await day(board, SAT), ['08:00-20:00:OPEN']);
 });
 
-test('seats can have their own times, and overnight shifts sort after day shifts', async (t) => {
+test('seats can have their own times; overnight shifts sort after day shifts, and of two that start together the one that ends first is first', async (t) => {
     const { board, unitId, tpl } = await setup(t);
     await tpl(unitId, 127, '22:00', '06:00', 1);
     await tpl(unitId, 127, '14:00', '22:00', 2, [null, { start: '14:00', end: '18:00' }], 1);
     await tpl(unitId, 127, '02:00', '06:00', 1, null, 2); // before the 06:00 day start: belongs at the end
-    assert.deepEqual(await day(board, MON), ['14:00-22:00:OPEN', '14:00-18:00:OPEN', '22:00-06:00:OPEN', '02:00-06:00:OPEN']);
+    assert.deepEqual(await day(board, MON), ['14:00-18:00:OPEN', '14:00-22:00:OPEN', '22:00-06:00:OPEN', '02:00-06:00:OPEN']);
 });
 
 test('editing one day copies the standard shifts for that day only', async (t) => {
@@ -56,11 +56,12 @@ test('editing one day copies the standard shifts for that day only', async (t) =
 
     // A client still holding the pre-edit key for the second seat can still edit it.
     await board.updateSlot(MON, unitId, second.key, { person: 'Chen, Morgan', end: '12:00' });
-    assert.deepEqual(await day(board, MON), ['06:00-14:00:Rivera, Alex', '06:00-12:00:Chen, Morgan']);
+    // Leaving earlier than a crewmate who started at the same time puts that seat first.
+    assert.deepEqual(await day(board, MON), ['06:00-12:00:Chen, Morgan', '06:00-14:00:Rivera, Alex']);
 
     // Changing the standard later does not rewrite a day someone already edited...
     await db.run("UPDATE shift_templates SET start_time = '07:00', end_time = '15:00'");
-    assert.deepEqual(await day(board, MON), ['06:00-14:00:Rivera, Alex', '06:00-12:00:Chen, Morgan']);
+    assert.deepEqual(await day(board, MON), ['06:00-12:00:Chen, Morgan', '06:00-14:00:Rivera, Alex']);
     // ...until that day is reset.
     await board.resetUnitDay(MON, unitId);
     assert.deepEqual(await day(board, MON), ['07:00-15:00:OPEN', '07:00-15:00:OPEN']);
@@ -186,7 +187,7 @@ test('one crew member on 12-hour shifts beside one on 8-hour shifts', async (t) 
     ]);
     await tpl(unitId, WEEKEND, '07:00', '19:00', 2, [null, { start: '09:00', end: '19:00' }], 1);
     assert.deepEqual(await day(board, MON),
-        ['07:00-19:00:OPEN', '07:00-15:00:OPEN', '15:00-23:00:OPEN', '19:00-07:00:OPEN', '23:00-07:00:OPEN']);
+        ['07:00-15:00:OPEN', '07:00-19:00:OPEN', '15:00-23:00:OPEN', '19:00-07:00:OPEN', '23:00-07:00:OPEN']);
     assert.deepEqual(await day(board, SAT), ['07:00-19:00:OPEN', '09:00-19:00:OPEN'], 'one start and end per member still works');
 
     // Each of a member's shifts is a seat of its own, with its own key.
@@ -195,7 +196,7 @@ test('one crew member on 12-hour shifts beside one on 8-hour shifts', async (t) 
     await board.updateSlot(MON, unitId, slots[2].key, { person: 'Chen, Morgan' });
     await board.updateSlot(MON, unitId, slots[3].key, { person: 'Rivera, Alex' });
     assert.deepEqual(await day(board, MON),
-        ['07:00-19:00:OPEN', '07:00-15:00:OPEN', '15:00-23:00:Chen, Morgan', '19:00-07:00:Rivera, Alex', '23:00-07:00:OPEN']);
+        ['07:00-15:00:OPEN', '07:00-19:00:OPEN', '15:00-23:00:Chen, Morgan', '19:00-07:00:Rivera, Alex', '23:00-07:00:OPEN']);
 
     // 06:30 the next morning (the day began at 06:00): both overnight shifts are still on.
     const live = (await board.getLiveBoard({ now: at(2026, 12, 15, 6, 30) })).units[0].slots;
@@ -336,4 +337,26 @@ test('automatic dark mode follows sunset and sunrise at the configured location'
     const noon = new Date(2026, 11, 18, 12).getTime();
     assert.equal(sun.schedule(noon).dark, false);
     assert.equal(sun.schedule(new Date(2026, 11, 18, 20).getTime()).dark, true, 'with no location: dark 19:00 to 07:00');
+});
+
+test('shifts that start together are listed by when they end, soonest first', async (t) => {
+    const { board, unitId, tpl } = await setup(t);
+    // Entered longest first, and one that runs past midnight: the order shown does not
+    // depend on the order they were set up in.
+    await tpl(unitId, 127, '18:00', '06:00', 1);
+    await tpl(unitId, 127, '18:00', '02:00', 1, null, 1);
+    await tpl(unitId, 127, '18:00', '22:00', 1, null, 2);
+    await tpl(unitId, 127, '06:00', '18:00', 2, [null, { start: '06:00', end: '10:00' }], 3);
+    assert.deepEqual(await day(board, MON),
+        ['06:00-10:00:OPEN', '06:00-18:00:OPEN', '18:00-22:00:OPEN', '18:00-02:00:OPEN', '18:00-06:00:OPEN']);
+
+    // The same holds once people are on them and for a seat added for one day.
+    const slots = (await board.getBoard(MON)).units[0].slots;
+    await board.updateSlot(MON, unitId, slots[1].key, { person: 'Rivera, Alex' });
+    await board.updateSlot(MON, unitId, slots[0].key, { person: 'Chen, Morgan' });
+    await board.addSlot(MON, unitId, { start: '06:00', end: '08:00', person: 'Okafor, Sam' });
+    assert.deepEqual((await day(board, MON)).slice(0, 3), ['06:00-08:00:Okafor, Sam', '06:00-10:00:Chen, Morgan', '06:00-18:00:Rivera, Alex']);
+    // What a screen is sent is in that order too.
+    const live = (await board.getLiveBoard({ now: at(2026, 12, 14, 7) })).units[0].slots;
+    assert.deepEqual(live.slice(0, 3).map((s) => `${s.start}-${s.end}`), ['06:00-08:00', '06:00-10:00', '06:00-18:00']);
 });

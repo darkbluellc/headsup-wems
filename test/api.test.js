@@ -294,7 +294,7 @@ test('standard shifts: a crew member can have several shifts of their own', asyn
     assert.deepEqual(saved.seatTimes, [twelves, eights, null], 'a member on the shift\'s own times is stored as nothing');
     const board = (await admin.get(`/api/board/${app.ctx.today()}`)).data.units[0];
     assert.deepEqual(board.slots.map((s) => `${s.start}-${s.end}`),
-        ['07:00-19:00', '07:00-15:00', '07:00-19:00', '15:00-23:00', '19:00-07:00', '23:00-07:00']);
+        ['07:00-15:00', '07:00-19:00', '07:00-19:00', '15:00-23:00', '19:00-07:00', '23:00-07:00']);
 
     const bad = await put([{ days: 127, start: '07:00', end: '19:00', seats: 2, seatTimes: [twelves, [{ start: '07:00', end: '' }]] }]);
     assert.equal(bad.status, 400);

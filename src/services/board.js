@@ -56,12 +56,14 @@ module.exports = function boardService(db, settings, feeds = null) {
     }
 
     // Stable sort by start time counted from the unit's day start, so overnight shifts
-    // come last; ties keep template/insertion order.
+    // come last. Shifts that start together go shortest first, so the one that ends
+    // sooner is above the one that ends later; other ties keep template/insertion order.
     function sortSlots(slots, dayStart) {
         const order = (start) => (minutes(start) - minutes(dayStart) + 1440) % 1440;
+        const length = (s) => (minutes(s.end) - minutes(s.start) + 1440) % 1440 || 1440;
         return slots
             .map((s, i) => ({ s, i }))
-            .sort((a, b) => order(a.s.start) - order(b.s.start) || a.i - b.i)
+            .sort((a, b) => order(a.s.start) - order(b.s.start) || length(a.s) - length(b.s) || a.i - b.i)
             .map((x) => x.s);
     }
 
