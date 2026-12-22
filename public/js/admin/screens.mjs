@@ -1,4 +1,5 @@
 import { html, useState, useEffect, api, act, useLoad, Modal, Field, Check, FormButtons, PageHead, ago, copy, LogoUpload } from './ui.mjs';
+import { DisplaysModal } from './displays.mjs';
 
 const THEMES = { auto: 'Automatic', light: 'Always light', dark: 'Always dark' };
 
@@ -27,7 +28,7 @@ export function ScreensPage({ meta, socket }) {
         && act(() => api('DELETE', `/api/admin/screens/${s.id}`)).then(reload);
 
     return html`
-        <${PageHead} title="Screens" intro="Each screen has its own secret URL. Point a station TV's Raspberry Pi (or any browser) at it.">
+        <${PageHead} title="Screens" intro="Each screen has its own secret URL. Point a station TV's Raspberry Pi (or any browser) at it. Displays lists the browsers showing a screen, with what is known about each, and can put a test pattern on them.">
             ${canManage && html`<button class="primary" onClick=${() => setModal({ type: 'edit' })}>Add screen</button>`}
         <//>
         ${!meta.publicUrlSet && html`<p class="hint" style="margin-bottom:0.8rem">PUBLIC_URL is not set on the server, so these URLs and the QR codes use the address you are browsing from (${meta.baseUrl}). Set PUBLIC_URL to the address phones and Pis should use.</p>`}
@@ -43,7 +44,9 @@ export function ScreensPage({ meta, socket }) {
                         <td>${!s.active ? html`<span class="pill">Turned off</span>`
                             : live[s.id] ? html`<span class="pill ok">Connected${live[s.id] > 1 ? ` ×${live[s.id]}` : ''}</span>`
                             : html`<span class="pill bad">Not connected</span> <span class="muted">last ${ago(s.lastConnectedAt)}</span>`}</td>
-                        <td class="actions">${canManage && html`
+                        <td class="actions">
+                            <button class="small" onClick=${() => setModal({ type: 'displays', screen: s })}>Displays</button>
+                            ${canManage && html`
                             <button class="small" onClick=${() => setModal({ type: 'setup', screen: s })}>URL & setup</button>
                             <button class="small" onClick=${() => act(() => api('POST', `/api/admin/screens/${s.id}/reload`), 'Reload sent')}>Reload</button>
                             <button class="small" onClick=${() => setModal({ type: 'edit', screen: s })}>Edit</button>
@@ -52,6 +55,7 @@ export function ScreensPage({ meta, socket }) {
                     </tr>`)}</tbody>
             </table></div>` : html`<div class="empty-state">No screens yet. Add one to get a URL for a station TV.</div>`}
         ${modal && modal.type === 'edit' && html`<${ScreenModal} screen=${modal.screen} cat=${cat} meta=${meta} close=${() => setModal(null)} done=${done} />`}
+        ${modal && modal.type === 'displays' && html`<${DisplaysModal} screen=${modal.screen} canManage=${canManage} socket=${socket} close=${() => setModal(null)} />`}
         ${modal && modal.type === 'setup' && html`<${SetupModal} screen=${modal.screen} meta=${meta} close=${() => setModal(null)} />`}`;
 }
 

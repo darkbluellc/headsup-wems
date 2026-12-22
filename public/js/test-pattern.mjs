@@ -8,6 +8,9 @@
 // A Pi's driver opens this for a few minutes and then goes back to the board itself; the
 // `back` address is only a fallback in case it does not. Opened by hand it is a preview:
 // click or press an arrow key for the next pattern.
+//
+// A screen page shown by a plain browser (no driver) draws the same patterns over itself
+// when the server asks: it imports this file and calls show() on a canvas of its own.
 
 export const PATTERNS = {
     alignment: 'Geometry and overscan',
@@ -42,20 +45,45 @@ export function describe(w, h) {
 // Where n equal bands start and end across `size` pixels: whole pixels, no gaps.
 export const bands = (size, n) => Array.from({ length: n }, (_, i) => [Math.round((i * size) / n), Math.round(((i + 1) * size) / n)]);
 
-if (typeof document !== 'undefined') start();
+// The test pattern page itself (test-pattern.html has the canvas "c").
+if (typeof document !== 'undefined' && document.getElementById('c')) page(document.getElementById('c'));
 
-function start() {
+function page(canvas) {
     const query = new URLSearchParams(location.search);
     const hash = new URLSearchParams(location.hash.slice(1));
-    const label = (query.get('name') || '').slice(0, 60);
     const until = Number(query.get('until')) || 0;
-    const preview = !until;
-    let current = ORDER.includes(query.get('p')) ? query.get('p') : ORDER[0];
+    window.testPattern = show(canvas, { pattern: query.get('p'), label: query.get('name') || '', until, preview: !until, title: true });
+    // The driver takes the display back to the board when the time is up. If it has not a
+    // little after that, go back from here, but only to a screen on this same server.
+    if (until) {
+        let back = null;
+        try {
+            const target = new URL(hash.get('back') || '', location.href);
+            if (target.origin === location.origin && /\/s\/[^/]+$/.test(target.pathname)) back = target.href;
+        } catch { /* no way back given */ }
+        const timer = setInterval(() => {
+            if (Date.now() / 1000 < until + 20) return;
+            clearInterval(timer);
+            if (back) location.replace(back);
+        }, 5000);
+    }
+}
+
+// Draws `pattern` on `canvas`, and keeps it right as the canvas changes size, until the
+// returned stop() is called.
+//   label    what to call this display, shown on the pattern
+//   until    unix seconds at which the board comes back (only said on the pattern; whoever
+//            called decides when to stop)
+//   preview  step through the patterns with a click or the arrow keys
+//   title    name the pattern in the page's title
+export function show(canvas, { pattern, label = '', until = 0, preview = false, title = false } = {}) {
+    label = String(label || '').slice(0, 60);
+    let current = ORDER.includes(pattern) ? pattern : ORDER[0];
     let step = 0; // which solid color
     let W = 0;
     let H = 0;
+    const undo = []; // what stop() has to take down
 
-    const canvas = document.getElementById('c');
     const ctx = canvas.getContext('2d', { alpha: false });
     const FONT = "Roboto, 'Helvetica Neue', Arial, sans-serif";
     const hhmm = (sec) => new Date(sec * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
@@ -333,14 +361,15 @@ function start() {
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.imageSmoothingEnabled = false;
         DRAW[current]();
-        document.title = `Test pattern: ${PATTERNS[current]}`;
+        if (title) document.title = `Test pattern: ${PATTERNS[current]}`;
     }
-    setInterval(() => {
+    const cycle = setInterval(() => {
         if (current === 'colors') {
             step += 1;
             draw();
         }
     }, 5000);
+    undo.push(() => clearInterval(cycle));
 
     // Preview: step through the patterns by hand.
     const go = (by) => {
@@ -350,40 +379,40 @@ function start() {
     };
     if (preview) {
         document.body.style.cursor = 'default';
-        addEventListener('click', () => go(1));
-        addEventListener('keydown', (e) => {
+        const onClick = () => go(1);
+        const onKey = (e) => {
             if (e.key === 'ArrowRight' || e.key === ' ') go(1);
             if (e.key === 'ArrowLeft') go(-1);
-        });
+        };
+        addEventListener('click', onClick);
+        addEventListener('keydown', onKey);
+        undo.push(() => { removeEventListener('click', onClick); removeEventListener('keydown', onKey); });
     }
 
-    // The driver takes the display back to the board when the time is up. If it has not a
-    // little after that, go back from here, but only to a screen on this same server.
-    if (until) {
-        let back = null;
-        try {
-            const target = new URL(hash.get('back') || '', location.href);
-            if (target.origin === location.origin && /\/s\/[^/]+$/.test(target.pathname)) back = target.href;
-        } catch { /* no way back given */ }
-        const timer = setInterval(() => {
-            if (Date.now() / 1000 < until + 20) return;
-            clearInterval(timer);
-            if (back) location.replace(back);
-        }, 5000);
-    }
     // Everything above is defined; now size the canvas and draw.
     const fallback = () => resize(Math.round(innerWidth * devicePixelRatio), Math.round(innerHeight * devicePixelRatio));
     try {
-        new ResizeObserver((entries) => {
+        const watch = new ResizeObserver((entries) => {
             const box = entries[0].devicePixelContentBoxSize && entries[0].devicePixelContentBoxSize[0];
             if (box) resize(box.inlineSize, box.blockSize);
             else fallback();
-        }).observe(canvas, { box: 'device-pixel-content-box' });
+        });
+        watch.observe(canvas, { box: 'device-pixel-content-box' });
+        undo.push(() => watch.disconnect());
     } catch {
         addEventListener('resize', fallback);
+        undo.push(() => removeEventListener('resize', fallback));
     }
     fallback();
-    if (document.fonts && document.fonts.ready) document.fonts.ready.then(draw);
+    let stopped = false;
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => !stopped && draw());
 
-    window.testPattern = { size: () => [W, H], current: () => current };
+    return {
+        size: () => [W, H],
+        current: () => current,
+        stop() {
+            stopped = true;
+            for (const fn of undo.splice(0)) fn();
+        },
+    };
 }

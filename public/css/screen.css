@@ -141,3 +141,7 @@ body.holiday #time { color: var(--header-fg); }
    the corners; the shadow fills what shows around it with the board's own background. */
 body.fools-tilt { transform: rotate(1deg) scale(0.964); box-shadow: 0 0 0 100vmax var(--bg); }
 body.fools-font { font-family: "Comic Neue", "Comic Sans MS", "Chalkboard SE", "Comic Relief", cursive; }
+
+/* A test pattern an admin sent to this display: drawn over everything, one canvas pixel
+   per display pixel (see showPattern in screen.js). */
+#pattern { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 100; display: block; background: #000; image-rendering: pixelated; }

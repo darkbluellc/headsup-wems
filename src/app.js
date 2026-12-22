@@ -19,6 +19,7 @@ const logoService = require('./services/logos');
 const sunService = require('./services/sun');
 const holidayService = require('./services/holidays');
 const aprilFoolsService = require('./services/aprilfools');
+const displayService = require('./services/displays');
 const weatherService = require('./services/weather');
 const changeService = require('./services/changes');
 const sessionStore = require('./auth/sessions');
@@ -47,6 +48,7 @@ async function createApp(config, { db: givenDb, startBackground = true, fetchImp
     });
     const board = boardService(db, settings, feeds);
     const screens = screenService(db);
+    const displays = displayService(db);
     const logos = logoService(db, settings);
     const sun = sunService(settings, config.darkMode);
     const holidays = holidayService(settings);
@@ -78,7 +80,15 @@ async function createApp(config, { db: givenDb, startBackground = true, fetchImp
     }
     const baseUrl = (req) => baseUrlFrom(req.headers, req.secure);
 
-    realtime = realtimeLib(io, { screens, sessions, auth, qr, qrEditing, baseUrlFrom, buildId });
+    // The address a socket's connection came from, worked out as Express does for a
+    // request (so the proxy in front, if trusted, is looked past).
+    function ipOf(request) {
+        const probe = Object.create(app.request);
+        Object.assign(probe, { app, socket: request.socket, connection: request.socket, headers: request.headers });
+        return probe.ip || null;
+    }
+
+    realtime = realtimeLib(io, { screens, displays, sessions, auth, qr, qrEditing, baseUrlFrom, ipOf, buildId });
     const weather = weatherService(settings, {
         userAgent: config.weatherUserAgent,
         onChange: realtime.weatherChanged,
@@ -87,7 +97,7 @@ async function createApp(config, { db: givenDb, startBackground = true, fetchImp
     });
 
     const today = () => time.boardDate(new Date(), settings.get('board_rollover'));
-    const ctx = { config, db, settings, board, screens, drivers, audit, changes, sessions, users, auth, qr, qrEditing, realtime, weather, feeds, logos, sun, holidays, aprilFools, today, baseUrl };
+    const ctx = { config, db, settings, board, screens, displays, drivers, audit, changes, sessions, users, auth, qr, qrEditing, realtime, weather, feeds, logos, sun, holidays, aprilFools, today, baseUrl };
     const oidc = oidcLib(config, { fetchImpl });
     ctx.oidc = oidc;
 
@@ -303,6 +313,7 @@ async function createApp(config, { db: givenDb, startBackground = true, fetchImp
             for (const id of await drivers.sweepOffline(config.drivers.offlineAfterSeconds)) realtime.driversChanged(id);
         });
         // Tell screens when any unit's board day rolls over.
+        job('displays', 6 * 3600000, () => displays.prune(realtime.connectedDisplays()));
         job('changes', 6 * 3600000, () => changes.prune(time.addDays(today(), -14)));
         let lastDays = await board.liveSignature();
         job('rollover', 20000, async () => {

@@ -308,6 +308,12 @@ test('a Pi puts a test pattern on its display and goes back to the board', { ski
     };
     delete env.WAYLAND_DISPLAY;
     delete env.XDG_SESSION_TYPE;
+    // The board's address carries the driver's id after the '#', so the page can tell the
+    // server that it is this Pi's own browser.
+    const driverId = spawnSync('python3', ['-c', `import sys\nsys.path.insert(0, ${JSON.stringify(DRIVER_DIR)})\nimport headsup_driver as d\nprint(d.get_driver_id())`],
+        { env, encoding: 'utf8' }).stdout.trim();
+    assert.match(driverId, /^[0-9a-f-]{36}$/);
+    const boardUrl = `${screenUrl}#driver=${driverId}`;
     const kiosk = spawn('python3', [path.join(DRIVER_DIR, 'headsup_driver.py'), 'kiosk'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
     let log = '';
     kiosk.stdout.on('data', (d) => { log += d; });
@@ -333,7 +339,7 @@ test('a Pi puts a test pattern on its display and goes back to the board', { ski
         child.on('exit', (status) => (status === 0 ? resolve(JSON.parse(out.trim().split('\n').pop())) : reject(new Error(err))));
     });
 
-    assert.equal(await waitFor(1), screenUrl, 'it starts on the board');
+    assert.equal(await waitFor(1), boardUrl, 'it starts on the board');
     assert.equal((await py('print(json.dumps(d.t_capabilities()))')).pattern, true);
 
     // Asked for a pattern: the browser comes back on the server's pattern page.
@@ -352,7 +358,7 @@ test('a Pi puts a test pattern on its display and goes back to the board', { ski
 
     // Asked to stop: back to the board. Asking again changes nothing.
     assert.deepEqual(await py('print(json.dumps(d.set_kiosk_pattern("off", None, 42)))'), [true, 'back to the board']);
-    assert.equal(await waitFor(3), screenUrl);
+    assert.equal(await waitFor(3), boardUrl);
     assert.equal((await py('print(json.dumps(d.t_kiosk()))')).pattern, null);
     assert.deepEqual(await py('print(json.dumps(d.set_kiosk_pattern("off", None, 43)))'), [true, 'no test pattern was showing']);
     assert.deepEqual(await py('print(json.dumps(d.set_kiosk_pattern("plasma", 60, 44)))'), [false, 'unknown test pattern: plasma (update the driver)']);
@@ -364,6 +370,6 @@ test('a Pi puts a test pattern on its display and goes back to the board', { ski
         'print(json.dumps(d.request_kiosk_reload("test")))',
     ].join('\n'));
     assert.match(await waitFor(4), /\/test-pattern\?p=colors&/);
-    assert.equal(await waitFor(5), screenUrl, 'back on the board by itself');
+    assert.equal(await waitFor(5), boardUrl, 'back on the board by itself');
     assert.equal(opened().length, 5);
 });

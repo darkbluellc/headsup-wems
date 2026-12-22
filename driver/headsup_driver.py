@@ -47,7 +47,7 @@ try:
 except ImportError:  # pragma: no cover
     fcntl = None
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 
 DEFAULT_CONFIG_PATH = "/etc/headsup-driver.conf"
 SYSTEM_STATE_DIR = "/var/lib/headsup-driver"
@@ -1965,8 +1965,19 @@ class Kiosk(object):
         if self.session == "wayland":
             args.append("--ozone-platform-hint=auto")
         args.extend(cfg.browser_flags)
-        args.append(self.pattern_url(cfg, self.showing) or cfg.screen_url)
+        args.append(self.pattern_url(cfg, self.showing) or self.board_url(cfg))
         return args
+
+    def board_url(self, cfg):
+        """The screen's address, with this driver's id after the '#' (which browsers keep
+        to themselves) so the page can tell the server that it is this Pi's browser."""
+        try:
+            driver_id = get_driver_id(create=False)
+        except Exception:
+            driver_id = None
+        if not driver_id or "#" in cfg.screen_url:
+            return cfg.screen_url
+        return "%s#driver=%s" % (cfg.screen_url, driver_id)
 
     def pattern_url(self, cfg, pattern):
         """The address of the server's test pattern page for `pattern`, or None."""

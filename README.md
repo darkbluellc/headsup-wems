@@ -110,6 +110,22 @@ drive the TVs and report their health back.
   overscan, color bars, sharpness, solid colors; each draws itself pixel for pixel at
   whatever resolution the TV has, and the board comes back by itself), and update a Pi's driver to the version on the server (the Pi
   checks the download and goes back to the old version by itself if the new one fails).
+- **Displays without a driver**: a TV showing a screen in a plain browser (a smart TV's
+  own browser, a stick, a PC) has no driver to report on it, so the page does what it
+  can. *Displays* on the Screens page lists every browser that has a screen's address
+  open, and those seen in the last 30 days, each under an id the browser makes for itself
+  and keeps. For each: the public address it connects from (its last one when it is not
+  connected), browser and system, device model where the browser gives it, the display's
+  size in real pixels, scale, color depth and HDR, whether the page is full screen and in
+  view, graphics chip, processor cores and memory, the network as the browser sees it,
+  battery, language, time zone, whether its clock is right, whether it is keeping the
+  display awake, whether it has a copy of the board for outages, and when it connected and
+  was last seen. A browser cannot learn its own local network address, so that is only
+  known for Pis with the driver. A connected display, or all of a screen's at once, can
+  be sent a test pattern: it is drawn over the board in that browser at once, names the
+  display (so several TVs on one address can be told apart, and then named), and goes
+  away when the time is up or on *Back to the board now*. A Pi driver's own browser is
+  listed too, marked with the driver's name (driver 1.5.0 or newer).
 
 ## Run it
 

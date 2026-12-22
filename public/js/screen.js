@@ -15,6 +15,26 @@ let buildId = null;
 
 const now = () => new Date(Date.now() + clockOffset);
 
+// This browser's own id, made once and kept, so the server knows it as the same display
+// every time it connects (admins can list a screen's displays and send one a test
+// pattern). A Pi's driver puts its id after the '#' of the address it opens; that marks
+// this as the Pi's own browser.
+const display = (() => {
+    const fresh = () => [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, '0')).join('');
+    const driver = new URLSearchParams(location.hash.slice(1)).get('driver') || undefined;
+    if (driver && /^[0-9a-f-]{36}$/i.test(driver)) return { id: `d-${driver.replace(/-/g, '').toLowerCase()}`, persistent: true, driver };
+    try {
+        let id = localStorage.getItem('headsup:display');
+        if (!id) {
+            id = fresh();
+            localStorage.setItem('headsup:display', id);
+        }
+        return { id, persistent: localStorage.getItem('headsup:display') === id };
+    } catch {
+        return { id: fresh(), persistent: false }; // nowhere to keep it: a new display each time
+    }
+})();
+
 function el(tag, className, text) {
     const n = document.createElement(tag);
     if (className) n.className = className;
@@ -192,7 +212,7 @@ const FOOLS = ['date', 'tilt', 'font'];
 let foolsNow = null;
 function currentGag() {
     const a = data && data.screen.aprilFools;
-    if (!a) return null;
+    if (!a || patternNow) return null;
     if (FOOLS.includes(a.preview)) return a.preview;
     const t = now().getTime();
     const slot = (a.slots || []).find((s) => t >= s.from && t < s.to);
@@ -247,6 +267,7 @@ function tickClock() {
         if (data.board.units.some((u) => u.slots.some((s) => s.carry && s.endAt <= t))) render();
         load();
     }
+    if (patternNow && t.getTime() >= patternNow.until * 1000) hidePattern();
     updateStatus();
     updateChangedAt();
     $('date').textContent = foolsNow === 'date'
@@ -408,8 +429,11 @@ try {
     // ignore a bad cache
 }
 
-const socket = io({ auth: { screenToken: token }, transports: ['websocket', 'polling'] });
-socket.on('connect', () => load());
+const socket = io({ auth: { screenToken: token, display }, transports: ['websocket', 'polling'] });
+socket.on('connect', () => {
+    load();
+    reportSoon();
+});
 socket.on('connect_error', (err) => {
     if (err && err.message === 'invalid screen') revoked();
 });
@@ -435,6 +459,119 @@ socket.on('qr', (qr) => {
 });
 socket.on('reload', safeReload);
 socket.on('revoked', revoked);
+
+// ---------- test patterns ----------
+// An admin can put a test pattern on this display from the admin page. It is drawn over
+// the board, which goes on updating underneath and is back when the time is up, when the
+// admin says so, or when the page reloads.
+let patternNow = null; // { pattern, until, label, canvas, shown }
+function hidePattern() {
+    if (!patternNow) return;
+    patternNow.shown.stop();
+    patternNow.canvas.remove();
+    patternNow = null;
+    if (data) applyFools();
+    reportSoon();
+}
+async function showPattern(p) {
+    hidePattern();
+    if (!p || !(p.until * 1000 > now().getTime())) return false;
+    const { show } = await import('./test-pattern.mjs');
+    hidePattern(); // another one may have arrived while that was loading
+    const canvas = el('canvas');
+    canvas.id = 'pattern';
+    document.body.append(canvas);
+    patternNow = { ...p, canvas, shown: show(canvas, { pattern: p.pattern, label: p.label, until: p.until }) };
+    if (data) applyFools();
+    reportSoon();
+    return true;
+}
+// The server asks, and is told whether it worked.
+socket.on('pattern', (p, answer) => {
+    const say = (ok) => typeof answer === 'function' && answer(ok);
+    showPattern(p).then((shown) => say(p ? shown : true), () => say(false));
+});
+
+// ---------- what this display is ----------
+// Everything a web page is able to find out about the display and device it is on, for
+// the admin page. A page cannot learn its device's local network address; the server
+// sees the public one the connection comes from.
+let wakeLockHeld = false;
+let slowFacts = null; // found once: they need asking, and do not change
+function findSlowFacts() {
+    const facts = {};
+    try {
+        const gl = document.createElement('canvas').getContext('webgl');
+        const ext = gl && gl.getExtension('WEBGL_debug_renderer_info');
+        facts.gpu = gl ? String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER) || '') : undefined;
+        const lose = gl && gl.getExtension('WEBGL_lose_context');
+        if (lose) lose.loseContext();
+    } catch { /* no WebGL */ }
+    const ua = navigator.userAgentData;
+    if (ua) {
+        facts.platform = ua.platform;
+        facts.mobile = ua.mobile;
+        facts.brands = (ua.brands || []).filter((b) => !/not.?a.?brand/i.test(b.brand)).map((b) => `${b.brand} ${b.version}`).join(', ');
+    }
+    const asked = [
+        ua && ua.getHighEntropyValues ? ua.getHighEntropyValues(['model', 'platformVersion', 'architecture']).then((h) => {
+            if (h.model) facts.model = h.model;
+            facts.platform = [ua.platform, h.platformVersion, h.architecture].filter(Boolean).join(' ');
+        }) : null,
+        navigator.getBattery ? navigator.getBattery().then((b) => { facts.batteryManager = b; }) : null,
+    ].map((ask) => Promise.resolve(ask).catch(() => {}));
+    return Promise.all(asked).then(() => facts);
+}
+async function report() {
+    if (!socket.connected) return;
+    slowFacts = slowFacts || findSlowFacts();
+    const facts = await slowFacts;
+    const media = (q) => matchMedia(q).matches;
+    const net = navigator.connection;
+    const battery = facts.batteryManager;
+    socket.emit('display:info', {
+        screen: { width: screen.width, height: screen.height, availWidth: screen.availWidth, availHeight: screen.availHeight, colorDepth: screen.colorDepth },
+        window: { width: innerWidth, height: innerHeight },
+        pixelRatio: devicePixelRatio,
+        // CSS pixels times the ratio: the real pixels the browser is given.
+        pixels: { width: Math.round(screen.width * devicePixelRatio), height: Math.round(screen.height * devicePixelRatio) },
+        orientation: screen.orientation ? screen.orientation.type : undefined,
+        fullscreen: media('(display-mode: fullscreen)') || (innerWidth >= screen.width && innerHeight >= screen.height),
+        hdr: media('(dynamic-range: high)'),
+        gamut: ['rec2020', 'p3', 'srgb'].find((g) => media(`(color-gamut: ${g})`)),
+        touchPoints: navigator.maxTouchPoints,
+        platform: facts.platform || navigator.platform,
+        model: facts.model,
+        brands: facts.brands,
+        mobile: facts.mobile,
+        languages: (navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language]).filter(Boolean).join(', '),
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        clockOffsetMs: clockOffset,
+        cores: navigator.hardwareConcurrency,
+        memoryGb: navigator.deviceMemory,
+        gpu: facts.gpu,
+        online: navigator.onLine,
+        connection: net ? { type: net.type, effectiveType: net.effectiveType, downlinkMbps: net.downlink, rttMs: net.rtt, saveData: net.saveData } : undefined,
+        battery: battery ? { level: battery.level, charging: battery.charging } : undefined,
+        visible: document.visibilityState === 'visible',
+        wakeLock: wakeLockHeld,
+        offlineCopy: Boolean(navigator.serviceWorker && navigator.serviceWorker.controller),
+        storage: display.persistent,
+        loadedAt: Math.round(performance.timeOrigin + clockOffset),
+        pattern: patternNow ? patternNow.pattern : undefined,
+    });
+}
+// Told a moment after something changes, so a burst of changes is one message.
+let reportTimer = null;
+function reportSoon() {
+    clearTimeout(reportTimer);
+    reportTimer = setTimeout(() => report().catch(() => {}), 1500);
+}
+setInterval(reportSoon, 10 * 60 * 1000);
+window.addEventListener('resize', reportSoon);
+document.addEventListener('visibilitychange', reportSoon);
+window.addEventListener('online', reportSoon);
+window.addEventListener('offline', reportSoon);
 
 setInterval(tickClock, 1000);
 setInterval(load, 5 * 60 * 1000); // safety net if a push is ever missed
@@ -466,7 +603,14 @@ if ('serviceWorker' in navigator) {
 
 // Ask the browser to keep the display awake (the Pi driver also disables blanking).
 if ('wakeLock' in navigator) {
-    const lock = () => navigator.wakeLock.request('screen').catch(() => {});
+    const held = (is) => {
+        wakeLockHeld = is;
+        reportSoon();
+    };
+    const lock = () => navigator.wakeLock.request('screen').then((sentinel) => {
+        held(true);
+        sentinel.addEventListener('release', () => held(false));
+    }).catch(() => {});
     lock();
     document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && lock());
 }

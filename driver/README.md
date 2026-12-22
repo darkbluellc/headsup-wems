@@ -153,6 +153,11 @@ whatever size the display is, and say what resolution the TV is getting. If the 
 cannot be reached the board is left up, and a kiosk that starts (a reboot, a crash) always
 starts on the board. Open `/test-pattern` on the server in any browser to look at them.
 
+The kiosk opens the board with `#driver=<this driver's id>` on the end of the address.
+Browsers keep what follows the `#` to themselves; the page uses it to tell the server that
+it is this Pi's own browser, so that *Displays* on the Screens page shows it under the
+driver's name and not as an unknown browser.
+
 ## Telemetry sent
 
 Each heartbeat (`POST {server}/api/driver/heartbeat`, `Authorization: Bearer <token>`)

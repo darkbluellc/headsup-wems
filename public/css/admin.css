@@ -90,3 +90,7 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
 .choice:has(input:checked) { border-color: var(--accent); background: #f3f7fd; }
 .choice input { margin-top: 0.25rem; flex: none; width: auto; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* One browser showing a screen, in the Displays dialog. */
+.display-card { margin-bottom: 0.6rem; padding: 0.8rem 0.9rem; }
+.display-card .actions { display: flex; flex-wrap: wrap; gap: 0.35rem; justify-content: flex-end; max-width: 17rem; }

@@ -15,7 +15,7 @@ const idOf = (req) => {
 // Admin API. Every route is gated by a permission, never by "is admin", so roles (and later
 // Keycloak-mapped roles) decide who can do what.
 module.exports = function adminRoutes(ctx) {
-    const { db, auth, audit, changes, realtime, screens, drivers, settings, weather, feeds, logos, baseUrl, config, oidc, holidays, aprilFools } = ctx;
+    const { db, auth, audit, changes, realtime, screens, displays, drivers, settings, weather, feeds, logos, baseUrl, config, oidc, holidays, aprilFools } = ctx;
     const r = express.Router();
     r.use(auth.requireUser);
     const perm = auth.requirePerm;
@@ -455,6 +455,52 @@ module.exports = function adminRoutes(ctx) {
         realtime.screenReload(idOf(req));
         res.json({ ok: true });
     });
+    // ---------- displays: the browsers that have a screen open ----------
+    // What each one and its connection said about itself, and test patterns for those
+    // that have no Pi driver to ask (see services/displays.js).
+    const screenOr404 = async (req) => {
+        const s = await screens.get(idOf(req));
+        if (!s) throw bad('Screen not found', 404);
+        return s;
+    };
+    const displayId = (req) => {
+        const id = displays.cleanId(req.params.displayId);
+        if (!id) throw bad('Display not found', 404);
+        return id;
+    };
+    r.get('/screens/:id/displays', perm('screens.view', 'screens.manage'), async (req, res) => {
+        const s = await screenOr404(req);
+        res.json({ screen: { id: s.id, name: s.name }, displays: await displays.list(s.id, realtime.liveDisplays(s.id)) });
+    });
+    r.patch('/screens/:id/displays/:displayId', perm('screens.manage'), async (req, res) => {
+        const s = await screenOr404(req);
+        const name = await displays.rename(s.id, displayId(req), (req.body || {}).name);
+        await audit.log(req, 'display.rename', `screen:${s.id}`, { display: displayId(req), name });
+        res.json({ ok: true });
+    });
+    r.delete('/screens/:id/displays/:displayId', perm('screens.manage'), async (req, res) => {
+        const s = await screenOr404(req);
+        if (realtime.liveDisplays(s.id).has(displayId(req))) throw bad('That display is connected. It can be forgotten once it is not.', 409);
+        if (!await displays.forget(s.id, displayId(req))) throw bad('Display not found', 404);
+        await audit.log(req, 'display.forget', `screen:${s.id}`, { display: displayId(req) });
+        res.json({ ok: true });
+    });
+    // displayId "all" is every display of the screen that is connected.
+    r.post('/screens/:id/displays/:displayId/pattern', perm('screens.manage'), async (req, res) => {
+        const s = await screenOr404(req);
+        const one = req.params.displayId === 'all' ? null : displayId(req);
+        const body = req.body || {};
+        const pattern = String(body.pattern || '');
+        if (pattern !== 'off' && !drivers.PATTERNS.includes(pattern)) throw bad('Unknown test pattern');
+        const { min, max, default: usual } = drivers.PATTERN_SECONDS;
+        const seconds = Math.min(max, Math.max(min, Math.round(Number(body.seconds) || usual)));
+        const names = new Map((await displays.list(s.id)).map((d) => [d.id, d.name]));
+        const result = await realtime.showPattern(s.id, one, pattern, seconds, (id) => `${s.name} · ${names.get(id) || 'display'}`);
+        if (!result.displays) throw bad(one ? 'That display is not connected, so it cannot be asked.' : 'No display of this screen is connected.', 409);
+        await audit.log(req, 'display.pattern', `screen:${s.id}`, { display: one || 'all', pattern, seconds: pattern === 'off' ? undefined : seconds });
+        res.json(result);
+    });
+
     r.delete('/screens/:id', perm('screens.manage'), async (req, res) => {
         const id = idOf(req);
         const s = await screens.get(id);

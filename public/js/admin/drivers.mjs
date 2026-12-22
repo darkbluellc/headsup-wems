@@ -25,14 +25,14 @@ const localIp = (d) => (d.localIps || []).filter((i) => i.family === 'ipv4').map
 const publicIp = (d) => (d.publicIp ? `${d.publicIp}${d.publicIpIsPrivate ? ' (private)' : ''}` : '');
 
 // Test patterns a Pi can put on its TV (public/js/test-pattern.mjs draws them).
-const PATTERNS = [
+export const PATTERNS = [
     ['alignment', 'Geometry and overscan', 'A line on the outermost pixel of every side, 2.5% and 5% margins, a grid and circles, and the resolution the TV is getting. Shows whether the TV cuts off or stretches the picture.'],
     ['bars', 'Color bars and gray steps', 'Color bars, a smooth ramp and steps from black to white, with near-black and near-white boxes for setting brightness and contrast.'],
     ['sharpness', 'Sharpness and scaling', 'Panels of one- and two-pixel lines and text in the board\'s sizes. Shows whether the picture reaches the TV pixel for pixel or is being resized.'],
     ['colors', 'Solid colors', 'White, black, red, green, blue and gray over the whole display, five seconds each, for finding dead or stuck pixels and uneven backlight.'],
 ];
-const patternName = (id) => (PATTERNS.find((p) => p[0] === id) || [id, id])[1];
-const clock = (sec) => fmtDateTime(sec, { seconds: true }).split(' ').pop();
+export const patternName = (id) => (PATTERNS.find((p) => p[0] === id) || [id, id])[1];
+export const clock = (sec) => fmtDateTime(sec, { seconds: true }).split(' ').pop();
 
 export function DriversPage({ meta, socket }) {
     const canManage = meta.me.permissions.includes('drivers.manage');

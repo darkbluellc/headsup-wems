@@ -275,3 +275,5 @@ module.exports = function driverService(db, { driverFile } = {}) {
         MAX_SCREENSHOT,
     };
 };
+
+Object.assign(module.exports, { plainIp, isPrivateIp, PATTERNS, PATTERN_SECONDS });

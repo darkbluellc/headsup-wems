@@ -317,6 +317,22 @@ const MIGRATIONS = [
     -- What a command carries with it (which test pattern, for how long).
     ALTER TABLE driver_commands ADD COLUMN params JSONB;
     `,
+    // The browsers that have a screen's address open, each with an id it made for itself,
+    // and what it and its connection said about it (services/displays.js).
+    `
+    CREATE TABLE screen_displays (
+        screen_id     INTEGER NOT NULL REFERENCES screens(id) ON DELETE CASCADE,
+        id            TEXT NOT NULL,
+        name          TEXT,
+        ip            TEXT,
+        user_agent    TEXT,
+        info          JSONB,
+        driver_id     TEXT,              -- the Pi driver running this browser, if it says so
+        first_seen_at BIGINT NOT NULL DEFAULT unixepoch(),
+        last_seen_at  BIGINT NOT NULL DEFAULT unixepoch(),
+        PRIMARY KEY (screen_id, id)
+    );
+    `,
 ];
 
 const DEFAULT_SETTINGS = {
